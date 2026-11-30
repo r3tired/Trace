@@ -1,8 +1,4 @@
-export {
-  EntitySchema,
-  EntityTypeSchema,
-  RelationSchema,
-} from './schemas.js';
+export { EntitySchema, EntityTypeSchema, RelationSchema } from './schemas.js';
 export {
   isValidEmail,
   isValidIp,

@@ -1,0 +1,259 @@
+import PQueue from 'p-queue';
+import { EntitySchema, RelationSchema, } from '@trace/shared';
+import { z } from 'zod';
+import { JsonTransport } from './transport.js';
+const CollectorResultSchema = z.object({
+    entities: z.array(EntitySchema),
+    relations: z.array(RelationSchema),
+});
+function entityKey(entity) {
+    const value = entity.type === 'domain' || entity.type === 'ip' || entity.type === 'email'
+        ? entity.value.trim().toLowerCase()
+        : entity.value.trim();
+    return JSON.stringify([entity.type, value]);
+}
+function relationKey(relation) {
+    return JSON.stringify([
+        relation.from,
+        relation.to,
+        relation.kind,
+        relation.source,
+    ]);
+}
+function errorMessage(error) {
+    return error instanceof Error
+        ? error.message
+        : 'Collector failed unexpectedly';
+}
+function throwIfAborted(signal) {
+    if (signal?.aborted) {
+        throw (signal.reason ??
+            new DOMException('The operation was aborted', 'AbortError'));
+    }
+}
+function validateLimit(value, name, allowZero) {
+    const min = allowZero ? 0 : 1;
+    if (!Number.isSafeInteger(value) || value < min) {
+        throw new Error(`${name} must be a safe integer greater than or equal to ${min}`);
+    }
+}
+export class Orchestrator {
+    registry;
+    queues = new Map();
+    transports = new Map();
+    limits;
+    constructor(registry, config) {
+        this.registry = registry;
+        validateLimit(config.maxDepth, 'maxDepth', true);
+        validateLimit(config.maxEntities, 'maxEntities', false);
+        this.limits = {
+            maxDepth: config.maxDepth,
+            maxEntities: config.maxEntities,
+        };
+        for (const collector of registry.getAll()) {
+            this.queues.set(collector.name, new PQueue({
+                concurrency: 1,
+                intervalCap: collector.rateLimit.maxRequests,
+                interval: collector.rateLimit.intervalMs,
+            }));
+            this.transports.set(collector.name, new JsonTransport(collector.allowedHosts, collector.requestPolicy, config.fetchImpl));
+        }
+    }
+    async investigate(seed, options = {}) {
+        const validSeed = EntitySchema.parse(seed);
+        const entitiesByKey = new Map();
+        const keyById = new Map();
+        const relationsByKey = new Map();
+        const errors = [];
+        const onProgress = options.onProgress ?? (() => undefined);
+        let entityLimitReached = false;
+        const addEntity = (entity, depth) => {
+            const key = entityKey(entity);
+            const existingIdKey = keyById.get(entity.id);
+            if (existingIdKey !== undefined && existingIdKey !== key) {
+                throw new Error(`Entity ID "${entity.id}" identifies multiple entities`);
+            }
+            const existing = entitiesByKey.get(key);
+            if (existing !== undefined) {
+                keyById.set(entity.id, key);
+                return { entity: existing, added: false };
+            }
+            if (entitiesByKey.size >= this.limits.maxEntities) {
+                entityLimitReached = true;
+                return { entity: undefined, added: false };
+            }
+            entitiesByKey.set(key, entity);
+            keyById.set(entity.id, key);
+            onProgress({
+                type: 'entity-discovered',
+                entity,
+                depth,
+                entityCount: entitiesByKey.size,
+            });
+            return { entity, added: true };
+        };
+        const seedResult = addEntity(validSeed, 0);
+        const seedEntity = seedResult.entity;
+        if (seedEntity === undefined) {
+            throw new Error('Seed entity could not be added');
+        }
+        let frontier = [seedEntity];
+        for (let depth = 0; depth < this.limits.maxDepth && frontier.length > 0; depth += 1) {
+            throwIfAborted(options.signal);
+            const jobs = [];
+            for (const entity of frontier) {
+                for (const collector of this.registry.matching(entity.type)) {
+                    jobs.push({ collector, entity, depth });
+                }
+            }
+            const executions = await Promise.allSettled(jobs.map((job) => this.execute(job, options, onProgress)));
+            throwIfAborted(options.signal);
+            const nextFrontier = [];
+            for (let index = 0; index < executions.length; index += 1) {
+                const execution = executions[index];
+                const job = jobs[index];
+                if (execution === undefined || job === undefined) {
+                    continue;
+                }
+                if (execution.status === 'rejected') {
+                    const message = errorMessage(execution.reason);
+                    errors.push({
+                        collectorName: job.collector.name,
+                        entityId: job.entity.id,
+                        message,
+                    });
+                    onProgress({
+                        type: 'collector-failed',
+                        collectorName: job.collector.name,
+                        entity: job.entity,
+                        depth: job.depth,
+                        message,
+                    });
+                    continue;
+                }
+                try {
+                    const discovered = this.mergeResult(execution.value, depth + 1, entitiesByKey, keyById, relationsByKey, addEntity);
+                    nextFrontier.push(...discovered);
+                    onProgress({
+                        type: 'collector-completed',
+                        collectorName: job.collector.name,
+                        entity: job.entity,
+                        depth: job.depth,
+                        entityCount: entitiesByKey.size,
+                        relationCount: relationsByKey.size,
+                    });
+                }
+                catch (error) {
+                    const message = errorMessage(error);
+                    errors.push({
+                        collectorName: job.collector.name,
+                        entityId: job.entity.id,
+                        message,
+                    });
+                    onProgress({
+                        type: 'collector-failed',
+                        collectorName: job.collector.name,
+                        entity: job.entity,
+                        depth: job.depth,
+                        message,
+                    });
+                }
+            }
+            frontier = nextFrontier;
+        }
+        const status = errors.length > 0 || entityLimitReached ? 'partial' : 'completed';
+        const result = {
+            entities: [...entitiesByKey.values()],
+            relations: [...relationsByKey.values()],
+            errors,
+            status,
+        };
+        onProgress({
+            type: 'investigation-completed',
+            status,
+            entityCount: result.entities.length,
+            relationCount: result.relations.length,
+        });
+        return result;
+    }
+    async execute(job, options, onProgress) {
+        const queue = this.queues.get(job.collector.name);
+        const transport = this.transports.get(job.collector.name);
+        if (queue === undefined || transport === undefined) {
+            throw new Error(`Collector "${job.collector.name}" is not initialized`);
+        }
+        const result = await queue.add(async () => {
+            throwIfAborted(options.signal);
+            onProgress({
+                type: 'collector-started',
+                collectorName: job.collector.name,
+                entity: job.entity,
+                depth: job.depth,
+            });
+            const context = options.signal
+                ? { transport, signal: options.signal }
+                : { transport };
+            const result = await job.collector.run(job.entity, context);
+            return {
+                job,
+                result: CollectorResultSchema.parse(result),
+            };
+        });
+        if (result === undefined) {
+            throw new Error(`Collector "${job.collector.name}" returned no result`);
+        }
+        return result;
+    }
+    mergeResult(execution, depth, entitiesByKey, keyById, relationsByKey, addEntity) {
+        const returnedIds = new Set(execution.result.entities.map(({ id }) => id));
+        const validIds = new Set([...keyById.keys(), ...returnedIds]);
+        const resultKeysById = new Map();
+        for (const entity of execution.result.entities) {
+            const key = entityKey(entity);
+            const existingKey = keyById.get(entity.id);
+            const resultKey = resultKeysById.get(entity.id);
+            if ((existingKey !== undefined && existingKey !== key) ||
+                (resultKey !== undefined && resultKey !== key)) {
+                throw new Error(`Entity ID "${entity.id}" identifies multiple entities`);
+            }
+            resultKeysById.set(entity.id, key);
+        }
+        for (const relation of execution.result.relations) {
+            if (!validIds.has(relation.from) || !validIds.has(relation.to)) {
+                throw new Error(`Collector "${execution.job.collector.name}" returned a relation with an unknown entity`);
+            }
+        }
+        const discovered = [];
+        for (const entity of execution.result.entities) {
+            const result = addEntity(entity, depth);
+            if (result.added && result.entity !== undefined) {
+                discovered.push(result.entity);
+            }
+        }
+        for (const relation of execution.result.relations) {
+            const fromKey = keyById.get(relation.from);
+            const toKey = keyById.get(relation.to);
+            if (fromKey === undefined || toKey === undefined) {
+                continue;
+            }
+            const from = entitiesByKey.get(fromKey);
+            const to = entitiesByKey.get(toKey);
+            if (from === undefined || to === undefined) {
+                continue;
+            }
+            const normalizedRelation = {
+                ...relation,
+                from: from.id,
+                to: to.id,
+            };
+            const key = relationKey(normalizedRelation);
+            const existing = relationsByKey.get(key);
+            if (existing === undefined ||
+                normalizedRelation.confidence > existing.confidence) {
+                relationsByKey.set(key, normalizedRelation);
+            }
+        }
+        return discovered;
+    }
+}
+//# sourceMappingURL=orchestrator.js.map

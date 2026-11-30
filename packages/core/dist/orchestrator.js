@@ -219,6 +219,9 @@ export class Orchestrator {
             resultKeysById.set(entity.id, key);
         }
         for (const relation of execution.result.relations) {
+            if (relation.source !== execution.job.collector.name) {
+                throw new Error(`Collector "${execution.job.collector.name}" returned a relation with an invalid source`);
+            }
             if (!validIds.has(relation.from) || !validIds.has(relation.to)) {
                 throw new Error(`Collector "${execution.job.collector.name}" returned a relation with an unknown entity`);
             }

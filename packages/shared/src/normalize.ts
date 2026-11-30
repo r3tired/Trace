@@ -1,7 +1,76 @@
-import { isIP } from 'node:net';
-
 const DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const EMAIL_LOCAL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i;
+
+function isValidIpv4(value: string): boolean {
+  const octets = value.split('.');
+
+  return (
+    octets.length === 4 &&
+    octets.every(
+      (octet) =>
+        /^\d{1,3}$/.test(octet) &&
+        Number(octet) <= 255 &&
+        (octet.length === 1 || !octet.startsWith('0')),
+    )
+  );
+}
+
+function isValidIpv6(value: string): boolean {
+  if (!value.includes(':')) {
+    return false;
+  }
+
+  const zoneSeparator = value.indexOf('%');
+  if (zoneSeparator >= 0) {
+    const zone = value.slice(zoneSeparator + 1);
+    if (
+      !/^[\da-z:]+$/i.test(zone) ||
+      value.indexOf('%', zoneSeparator + 1) >= 0
+    ) {
+      return false;
+    }
+    value = value.slice(0, zoneSeparator);
+  }
+
+  const parts = value.split('::');
+  if (parts.length > 2) {
+    return false;
+  }
+
+  const leftGroups = parts[0] ? parts[0].split(':') : [];
+  const rightGroups = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const groups = [...leftGroups, ...rightGroups];
+  let groupCount = 0;
+
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    if (group === undefined) {
+      return false;
+    }
+
+    if (group.includes('.')) {
+      if (
+        index !== groups.length - 1 ||
+        (parts.length === 2 && index < leftGroups.length) ||
+        !isValidIpv4(group)
+      ) {
+        return false;
+      }
+      groupCount += 2;
+    } else {
+      if (!/^[\da-f]{1,4}$/i.test(group)) {
+        return false;
+      }
+      groupCount += 1;
+    }
+  }
+
+  return parts.length === 2 ? groupCount < 8 : groupCount === 8;
+}
+
+function isValidIpValue(value: string): boolean {
+  return isValidIpv4(value) || isValidIpv6(value);
+}
 
 function isValidDomain(value: string): boolean {
   const labels = value.split('.');
@@ -9,7 +78,7 @@ function isValidDomain(value: string): boolean {
   return (
     value.length > 0 &&
     value.length <= 253 &&
-    isIP(value) === 0 &&
+    !isValidIpValue(value) &&
     labels.length > 1 &&
     labels.every((label) => DOMAIN_LABEL_PATTERN.test(label))
   );
@@ -28,7 +97,7 @@ export function normalizeDomain(value: string): string {
 export function normalizeIp(value: string): string {
   const ip = value.trim().toLowerCase();
 
-  if (isIP(ip) === 0) {
+  if (!isValidIpValue(ip)) {
     throw new Error('Invalid IP address');
   }
 
@@ -36,7 +105,7 @@ export function normalizeIp(value: string): string {
 }
 
 export function isValidIp(value: string): boolean {
-  return isIP(value.trim()) !== 0;
+  return isValidIpValue(value.trim());
 }
 
 export function normalizeEmail(value: string): string {

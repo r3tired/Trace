@@ -72,6 +72,30 @@ describe('JsonTransport', () => {
     );
   });
 
+  it('uses the browser global fetch when no implementation is injected', async () => {
+    const fetchStub = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      );
+    vi.stubGlobal('fetch', fetchStub);
+
+    try {
+      const transport = new JsonTransport(['api.example.test'], options);
+
+      await expect(
+        transport.fetchJson(
+          'https://api.example.test/data',
+          z.object({ ok: z.boolean() }),
+        ),
+      ).resolves.toEqual({ ok: true });
+
+      expect(fetchStub).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('retries transient server responses and validates the JSON body', async () => {
     const fetchImpl: typeof fetch = vi
       .fn()

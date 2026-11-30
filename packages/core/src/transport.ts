@@ -110,7 +110,7 @@ export class JsonTransport {
   constructor(
     allowedHosts: readonly string[],
     private readonly options: TransportOptions,
-    fetchImpl: typeof fetch = fetch,
+    fetchImpl: typeof fetch = (input, init) => fetch(input, init),
   ) {
     if (allowedHosts.length === 0) {
       throw new Error('At least one allowlisted host is required');

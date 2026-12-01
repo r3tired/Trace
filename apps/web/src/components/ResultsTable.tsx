@@ -4,45 +4,56 @@ import {
   useReactTable,
   type ColumnDef,
 } from '@tanstack/react-table';
-import type { EntityRecord } from '@trace/storage';
-
-const columns: ColumnDef<EntityRecord>[] = [
-  {
-    accessorKey: 'type',
-    header: 'Type',
-    cell: ({ getValue }) => (
-      <span className="type-pill">{String(getValue())}</span>
-    ),
-  },
-  {
-    accessorKey: 'value',
-    header: 'Entity',
-    cell: ({ getValue }) => (
-      <span className="entity-value">{String(getValue())}</span>
-    ),
-  },
-  {
-    id: 'metadata',
-    header: 'Metadata',
-    cell: ({ row }) => (
-      <span className="muted-copy">
-        {Object.keys(row.original.meta ?? {}).length} fields
-      </span>
-    ),
-  },
-];
+import type { EntityRecord, RelationRecord } from '@trace/storage';
+import { entityTypeLabel, getEntityVisualType } from '../lib/entity-view.js';
+import { Badge } from './ui.js';
 
 interface ResultsTableProps {
   readonly entities: EntityRecord[];
+  readonly relations: RelationRecord[];
   readonly selectedEntityId: string | null;
   readonly onSelect: (entity: EntityRecord) => void;
 }
 
 export function ResultsTable({
   entities,
+  relations,
   selectedEntityId,
   onSelect,
 }: ResultsTableProps): React.JSX.Element {
+  const columns: ColumnDef<EntityRecord>[] = [
+    {
+      id: 'type',
+      header: 'Type',
+      cell: ({ row }) => {
+        const type = getEntityVisualType(row.original, relations);
+        return (
+          <Badge variant={type === 'other' ? 'default' : type}>
+            <span className={`entity-shape entity-shape--${type}`} />
+            {entityTypeLabel(type)}
+          </Badge>
+        );
+      },
+    },
+    {
+      accessorKey: 'value',
+      header: 'Entity',
+      cell: ({ getValue }) => (
+        <span className="mono-text table-entity-value">
+          {String(getValue())}
+        </span>
+      ),
+    },
+    {
+      id: 'metadata',
+      header: 'Metadata',
+      cell: ({ row }) => (
+        <span className="table-muted">
+          {Object.keys(row.original.meta ?? {}).length} fields
+        </span>
+      ),
+    },
+  ];
   const table = useReactTable({
     data: entities,
     columns,
@@ -78,6 +89,13 @@ export function ResultsTable({
               }
               key={row.id}
               onClick={() => onSelect(row.original)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onSelect(row.original);
+                }
+              }}
+              tabIndex={0}
             >
               {row.getVisibleCells().map((cell) => (
                 <td key={cell.id}>
@@ -90,9 +108,9 @@ export function ResultsTable({
       </table>
       {entities.length === 0 ? (
         <div className="empty-table">
-          <span className="empty-icon">◎</span>
-          <p>No entities yet</p>
-          <span>Search for a target to build this case graph.</span>
+          <span className="empty-table-icon">–</span>
+          <p>No entities in this case</p>
+          <span>Investigate a public target to collect evidence.</span>
         </div>
       ) : null}
     </div>

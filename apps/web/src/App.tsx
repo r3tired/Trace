@@ -2,17 +2,51 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Entity, EntityType } from '@trace/shared';
 import { ENTITY_TYPES } from '@trace/shared';
 import type { CaseRecord } from '@trace/storage';
-import { useEffect, useState, type FormEvent } from 'react';
+import {
+  Activity,
+  Building2,
+  ClipboardList,
+  FolderKanban,
+  Globe2,
+  Link2,
+  Mail,
+  Network,
+  Plus,
+  Radar,
+  Search,
+  Settings,
+  ShieldCheck,
+  UserRound,
+  type LucideIcon,
+} from 'lucide-react';
+import {
+  useEffect,
+  useState,
+  type FormEvent,
+  type MouseEventHandler,
+} from 'react';
+import { CaseCard } from './components/CaseCard.js';
 import { EntityDetails } from './components/EntityDetails.js';
+import { GraphView } from './components/GraphView.js';
 import { ProgressFeed } from './components/ProgressFeed.js';
 import { ResultsTable } from './components/ResultsTable.js';
+import { WorkspacePlaceholder } from './components/WorkspacePlaceholder.js';
+import { Badge, Button, Card, Input } from './components/ui.js';
 import {
   casesRepository,
   graphRepository,
   investigationService,
 } from './lib/runtime.js';
 import { createSeedEntity } from './lib/targets.js';
+import {
+  getEntityVisualType,
+  type EntityVisualType,
+} from './lib/entity-view.js';
 import { useWorkspaceStore } from './store/useWorkspaceStore.js';
+
+type AppScreen = 'home' | 'investigation' | 'sources' | 'audit' | 'settings';
+type InvestigationTab = 'graph' | 'table' | 'report';
+type EntityFilter = 'all' | EntityVisualType;
 
 const typeLabels: Record<EntityType, string> = {
   domain: 'Domain',
@@ -23,14 +57,123 @@ const typeLabels: Record<EntityType, string> = {
   org: 'Organization',
 };
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : 'Something went wrong.';
+const typeIcons: Record<EntityType, LucideIcon> = {
+  domain: Globe2,
+  ip: Network,
+  email: Mail,
+  username: UserRound,
+  url: Link2,
+  org: Building2,
+};
+
+const homeTypeChips: EntityType[] = ['domain', 'ip', 'email', 'username'];
+
+const navItems: Array<{
+  readonly id: AppScreen;
+  readonly label: string;
+  readonly icon: LucideIcon;
+}> = [
+  { id: 'home', label: 'Cases', icon: FolderKanban },
+  { id: 'sources', label: 'Sources', icon: Globe2 },
+  { id: 'audit', label: 'Audit log', icon: ClipboardList },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+const entityFilters: Array<{
+  readonly id: EntityFilter;
+  readonly label: string;
+}> = [
+  { id: 'all', label: 'All' },
+  { id: 'domain', label: 'Domain' },
+  { id: 'ip', label: 'IP' },
+  { id: 'nameserver', label: 'Nameserver' },
+];
+
+interface SearchFormProps {
+  readonly value: string;
+  readonly onValueChange: (value: string) => void;
+  readonly type: EntityType;
+  readonly onTypeChange: (type: EntityType) => void;
+  readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  readonly isInvestigating: boolean;
 }
 
-function formatUpdatedAt(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-  }).format(timestamp);
+function SearchForm({
+  value,
+  onValueChange,
+  type,
+  onTypeChange,
+  onSubmit,
+  isInvestigating,
+}: SearchFormProps): React.JSX.Element {
+  return (
+    <form className="search-form" onSubmit={onSubmit}>
+      <label className="sr-only" htmlFor="target-type">
+        Target type
+      </label>
+      <select
+        className="search-type"
+        id="target-type"
+        onChange={(event) => {
+          const nextType = ENTITY_TYPES.find(
+            (entityType) => entityType === event.target.value,
+          );
+          if (nextType !== undefined) {
+            onTypeChange(nextType);
+          }
+        }}
+        value={type}
+      >
+        {ENTITY_TYPES.map((entityType) => (
+          <option key={entityType} value={entityType}>
+            {typeLabels[entityType]}
+          </option>
+        ))}
+      </select>
+      <label className="sr-only" htmlFor="target-value">
+        Target
+      </label>
+      <Input
+        autoComplete="off"
+        id="target-value"
+        onChange={(event) => onValueChange(event.target.value)}
+        placeholder="example.com"
+        value={value}
+      />
+      <Button
+        disabled={isInvestigating || value.trim().length === 0}
+        type="submit"
+      >
+        {isInvestigating ? (
+          <span className="search-pending" aria-label="Investigating">
+            <Activity aria-hidden="true" className="spin" size={16} />
+          </span>
+        ) : (
+          <Search aria-hidden="true" size={16} />
+        )}
+        {isInvestigating ? 'Investigating' : 'Investigate'}
+      </Button>
+    </form>
+  );
+}
+
+function Logo({
+  onClick,
+}: {
+  readonly onClick: MouseEventHandler<HTMLAnchorElement>;
+}): React.JSX.Element {
+  return (
+    <a className="brand-link" href="#home" onClick={onClick}>
+      <span className="brand-symbol">
+        <Radar aria-hidden="true" size={19} strokeWidth={1.8} />
+      </span>
+      <span className="brand-name">Trace</span>
+    </a>
+  );
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : 'Something went wrong.';
 }
 
 export function App(): React.JSX.Element {
@@ -46,8 +189,12 @@ export function App(): React.JSX.Element {
   const setIsInvestigating = useWorkspaceStore(
     (state) => state.setIsInvestigating,
   );
+  const [screen, setScreen] = useState<AppScreen>('home');
+  const [activeTab, setActiveTab] = useState<InvestigationTab>('graph');
+  const [entityFilter, setEntityFilter] = useState<EntityFilter>('all');
   const [targetValue, setTargetValue] = useState('');
   const [targetType, setTargetType] = useState<EntityType>('domain');
+  const [investigationTarget, setInvestigationTarget] = useState('');
   const [caseName, setCaseName] = useState('');
   const [showCaseForm, setShowCaseForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -58,10 +205,12 @@ export function App(): React.JSX.Element {
   });
   const graphQuery = useQuery({
     queryKey: ['graph', selectedCaseId],
-    queryFn: () =>
-      selectedCaseId === null
-        ? Promise.resolve({ entities: [], relations: [] })
-        : graphRepository.get(selectedCaseId),
+    queryFn: () => {
+      if (selectedCaseId === null) {
+        return Promise.resolve({ entities: [], relations: [] });
+      }
+      return graphRepository.get(selectedCaseId);
+    },
     enabled: selectedCaseId !== null,
   });
   const createCaseMutation = useMutation({
@@ -81,6 +230,26 @@ export function App(): React.JSX.Element {
   const selectedEntity = entities.find(
     (entity) => entity.id === selectedEntityId,
   );
+  const filteredEntities =
+    entityFilter === 'all'
+      ? entities
+      : entities.filter(
+          (entity) => getEntityVisualType(entity, relations) === entityFilter,
+        );
+  const typeCounts: Record<EntityVisualType, number> = {
+    domain: 0,
+    ip: 0,
+    nameserver: 0,
+    other: 0,
+  };
+  for (const entity of entities) {
+    typeCounts[getEntityVisualType(entity, relations)] += 1;
+  }
+  const targetForProgress =
+    investigationTarget ||
+    entities.find((entity) => entity.type === 'domain')?.value ||
+    selectedCase?.name ||
+    '';
 
   useEffect(() => {
     if (selectedCaseId === null && cases.length > 0) {
@@ -90,6 +259,7 @@ export function App(): React.JSX.Element {
 
   async function handleCreateCase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setFormError(null);
     try {
       await createCaseMutation.mutateAsync(caseName);
     } catch (error) {
@@ -111,6 +281,7 @@ export function App(): React.JSX.Element {
 
     setIsInvestigating(true);
     clearProgress();
+    setInvestigationTarget(seed.value);
     try {
       let caseId = selectedCaseId;
       if (caseId === null) {
@@ -129,6 +300,8 @@ export function App(): React.JSX.Element {
         seed = existing;
       }
       selectEntity(seed.id);
+      setScreen('investigation');
+      setActiveTab('graph');
 
       await investigationService.runInvestigation(caseId, seed, {
         onProgress: addProgress,
@@ -144,222 +317,427 @@ export function App(): React.JSX.Element {
     }
   }
 
-  function chooseCase(caseRecord: CaseRecord) {
-    selectCase(caseRecord.id);
+  function navigateTo(target: AppScreen) {
+    return (event: React.MouseEvent<HTMLAnchorElement>): void => {
+      event.preventDefault();
+      setScreen(target);
+      setFormError(null);
+    };
   }
 
-  return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-lockup">
-          <div className="brand-mark">T</div>
-          <div>
-            <h1>Trace</h1>
-            <span>PASSIVE RESEARCH</span>
-          </div>
-        </div>
+  function openCase(caseRecord: CaseRecord) {
+    selectCase(caseRecord.id);
+    setInvestigationTarget('');
+    setActiveTab('graph');
+    setEntityFilter('all');
+    setScreen('investigation');
+  }
 
-        <div className="case-section-heading">
-          <div>
-            <p className="eyebrow">Workspace</p>
-            <h2>Cases</h2>
-          </div>
-          <button
-            aria-label="Create case"
-            className="icon-button"
-            onClick={() => {
-              setShowCaseForm((current) => !current);
-              setFormError(null);
-            }}
-            type="button"
-          >
-            +
-          </button>
-        </div>
+  function toggleCaseForm() {
+    setFormError(null);
+    setShowCaseForm((current) => !current);
+  }
 
-        {showCaseForm ? (
-          <form
-            className="new-case-form"
-            onSubmit={(event) => void handleCreateCase(event)}
-          >
-            <label className="sr-only" htmlFor="case-name">
-              Case name
-            </label>
-            <input
-              autoFocus
-              id="case-name"
-              onChange={(event) => setCaseName(event.target.value)}
-              placeholder="Case name"
-              value={caseName}
-            />
-            <button
-              className="button button-small"
-              disabled={createCaseMutation.isPending}
-              type="submit"
-            >
-              Create
-            </button>
-          </form>
-        ) : null}
+  if (screen === 'sources') {
+    return (
+      <WorkspacePlaceholder
+        description="Collector information will be available here in a later update."
+        icon={Globe2}
+        onBack={() => setScreen('home')}
+        title="Sources"
+      />
+    );
+  }
+  if (screen === 'audit') {
+    return (
+      <WorkspacePlaceholder
+        description="Audit entries are stored locally; the audit browser is not available yet."
+        icon={ClipboardList}
+        onBack={() => setScreen('home')}
+        title="Audit log"
+      />
+    );
+  }
+  if (screen === 'settings') {
+    return (
+      <WorkspacePlaceholder
+        description="Local settings and encrypted credential controls will be available here later."
+        icon={Settings}
+        onBack={() => setScreen('home')}
+        title="Settings"
+      />
+    );
+  }
 
-        <nav aria-label="Cases" className="case-list">
-          {casesQuery.isPending ? (
-            <p className="muted-copy">Loading cases…</p>
-          ) : casesQuery.isError ? (
-            <p className="error-copy">{errorText(casesQuery.error)}</p>
-          ) : cases.length === 0 ? (
-            <div className="sidebar-empty">
-              <span className="empty-icon">⌂</span>
-              <p>No cases yet</p>
-              <span>Start with a target or create a case.</span>
-            </div>
-          ) : (
-            cases.map((caseRecord) => (
-              <button
-                aria-current={
-                  caseRecord.id === selectedCaseId ? 'page' : undefined
-                }
-                className={`case-item ${
-                  caseRecord.id === selectedCaseId ? 'active' : ''
+  if (screen === 'investigation') {
+    const filterOptions = [
+      ...entityFilters,
+      ...(typeCounts.other > 0
+        ? [{ id: 'other' as const, label: 'Other' }]
+        : []),
+    ];
+
+    return (
+      <div className="investigation-layout">
+        <aside
+          aria-label="Workspace navigation"
+          className="investigation-sidebar"
+        >
+          <Logo onClick={navigateTo('home')} />
+          <nav aria-label="Main navigation" className="side-nav">
+            {navItems.map(({ id, label, icon: Icon }) => (
+              <a
+                aria-current={id === 'home' ? 'page' : undefined}
+                className={`side-nav-link ${
+                  id === 'home' ? 'side-nav-link--active' : ''
                 }`}
-                key={caseRecord.id}
-                onClick={() => chooseCase(caseRecord)}
-                type="button"
+                href={`#${id}`}
+                key={id}
+                onClick={navigateTo(id)}
               >
-                <span className="case-icon">⌕</span>
-                <span className="case-item-copy">
-                  <strong>{caseRecord.name}</strong>
-                  <small>Updated {formatUpdatedAt(caseRecord.updatedAt)}</small>
-                </span>
-                {caseRecord.id === selectedCaseId ? (
-                  <span className="case-active-dot" />
-                ) : null}
-              </button>
-            ))
-          )}
-        </nav>
+                <Icon aria-hidden="true" size={17} strokeWidth={1.8} />
+                {label}
+              </a>
+            ))}
+          </nav>
 
-        <div className="sidebar-footer">
-          <span className="status-dot" />
-          <span>Stored locally in this browser</span>
-        </div>
-      </aside>
-
-      <main className="main-content">
-        <header className="topbar">
-          <div>
-            <p className="eyebrow">Passive intelligence workspace</p>
-            <h2>{selectedCase?.name ?? 'New investigation'}</h2>
-          </div>
-          <span className="privacy-badge">
-            <span className="status-dot" />
-            Client-side only
-          </span>
-        </header>
-
-        <section className="search-panel panel">
-          <div className="search-intro">
-            <div>
-              <p className="eyebrow">Start an investigation</p>
-              <h2>What would you like to explore?</h2>
-              <p className="muted-copy">
-                Trace uses public sources and passive requests only.
-              </p>
-            </div>
-            <span className="search-symbol">⌕</span>
-          </div>
-          <form
-            className="search-form"
-            onSubmit={(event) => void handleInvestigation(event)}
-          >
-            <label className="sr-only" htmlFor="target-type">
-              Target type
-            </label>
-            <select
-              id="target-type"
-              onChange={(event) =>
-                setTargetType(event.target.value as EntityType)
-              }
-              value={targetType}
+          <div className="sidebar-section-heading">
+            <span>Recent cases</span>
+            <button
+              aria-label="Create case"
+              className="icon-button"
+              onClick={toggleCaseForm}
+              type="button"
             >
-              {ENTITY_TYPES.map((type) => (
-                <option key={type} value={type}>
-                  {typeLabels[type]}
-                </option>
-              ))}
-            </select>
-            <label className="sr-only" htmlFor="target-value">
-              Target value
-            </label>
-            <input
-              autoComplete="off"
-              id="target-value"
-              onChange={(event) => setTargetValue(event.target.value)}
-              placeholder="Enter a domain, IP, email, or other public identifier"
+              <Plus aria-hidden="true" size={16} />
+            </button>
+          </div>
+          {showCaseForm ? (
+            <form
+              className="sidebar-case-form"
+              onSubmit={(event) => void handleCreateCase(event)}
+            >
+              <label className="sr-only" htmlFor="case-name">
+                Case name
+              </label>
+              <Input
+                autoFocus
+                id="case-name"
+                onChange={(event) => setCaseName(event.target.value)}
+                placeholder="Case name"
+                value={caseName}
+              />
+              <Button
+                className="sidebar-create-button"
+                disabled={createCaseMutation.isPending}
+                type="submit"
+              >
+                Create
+              </Button>
+            </form>
+          ) : null}
+          <nav aria-label="Recent cases" className="sidebar-case-list">
+            {casesQuery.isPending ? (
+              <p className="sidebar-muted">Loading cases…</p>
+            ) : casesQuery.isError ? (
+              <p className="sidebar-error">{errorText(casesQuery.error)}</p>
+            ) : cases.slice(0, 3).length === 0 ? (
+              <p className="sidebar-muted">No cases yet</p>
+            ) : (
+              cases.slice(0, 3).map((caseRecord) => (
+                <a
+                  aria-current={
+                    caseRecord.id === selectedCaseId ? 'page' : undefined
+                  }
+                  className={`recent-case-link ${
+                    caseRecord.id === selectedCaseId
+                      ? 'recent-case-link--active'
+                      : ''
+                  }`}
+                  href={`#case-${caseRecord.id}`}
+                  key={caseRecord.id}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    openCase(caseRecord);
+                  }}
+                >
+                  <span className="entity-shape entity-shape--domain" />
+                  <span>{caseRecord.name}</span>
+                </a>
+              ))
+            )}
+          </nav>
+
+          <Badge className="passive-mode-badge">
+            <ShieldCheck aria-hidden="true" size={15} />
+            Passive mode
+          </Badge>
+        </aside>
+
+        <main className="investigation-main">
+          <div className="investigation-search">
+            <SearchForm
+              isInvestigating={isInvestigating}
+              onSubmit={(event) => void handleInvestigation(event)}
+              onTypeChange={setTargetType}
+              onValueChange={setTargetValue}
+              type={targetType}
               value={targetValue}
             />
-            <button
-              className="button search-button"
-              disabled={isInvestigating || targetValue.trim().length === 0}
-              type="submit"
+            {formError ? (
+              <p className="form-error" role="alert">
+                {formError}
+              </p>
+            ) : null}
+          </div>
+
+          <ProgressFeed
+            events={progress}
+            isInvestigating={isInvestigating}
+            target={targetForProgress}
+          />
+
+          <div className="view-toolbar">
+            <nav aria-label="Investigation views" className="view-tabs">
+              {(['graph', 'table', 'report'] as const).map((tab) => (
+                <button
+                  aria-current={activeTab === tab ? 'page' : undefined}
+                  className={`view-tab ${
+                    activeTab === tab ? 'view-tab--active' : ''
+                  }`}
+                  key={tab}
+                  onClick={() => setActiveTab(tab)}
+                  type="button"
+                >
+                  {tab === 'graph'
+                    ? 'Graph'
+                    : tab === 'table'
+                      ? 'Table'
+                      : 'Report'}
+                </button>
+              ))}
+            </nav>
+            <div
+              aria-label="Filter entities by type"
+              className="entity-filters"
             >
-              {isInvestigating ? (
-                <>
-                  <span className="spinner" />
-                  Investigating
-                </>
-              ) : (
-                <>
-                  Investigate
-                  <span aria-hidden="true">→</span>
-                </>
-              )}
-            </button>
-          </form>
-          {formError ? (
-            <p className="error-copy form-error" role="alert">
-              {formError}
-            </p>
-          ) : null}
-        </section>
-
-        <ProgressFeed events={progress} isInvestigating={isInvestigating} />
-
-        <div className="workspace-grid">
-          <section className="panel results-panel">
-            <div className="section-heading results-heading">
-              <div>
-                <p className="eyebrow">Collected evidence</p>
-                <h2>Entities</h2>
-              </div>
-              <span className="count-pill">{entities.length} found</span>
+              {filterOptions.map(({ id, label }) => (
+                <button
+                  aria-pressed={entityFilter === id}
+                  className={`filter-chip ${
+                    entityFilter === id ? 'filter-chip--active' : ''
+                  } ${id === 'all' ? '' : `filter-chip--${id}`}`}
+                  key={id}
+                  onClick={() => setEntityFilter(id)}
+                  type="button"
+                >
+                  {label}
+                  <span>{id === 'all' ? entities.length : typeCounts[id]}</span>
+                </button>
+              ))}
             </div>
-            {graphQuery.isError ? (
-              <p className="error-copy">{errorText(graphQuery.error)}</p>
-            ) : graphQuery.isPending && selectedCaseId !== null ? (
-              <p className="muted-copy">Loading graph…</p>
-            ) : (
-              <ResultsTable
-                entities={entities}
-                onSelect={(entity) => selectEntity(entity.id)}
-                selectedEntityId={selectedEntityId}
-              />
-            )}
-          </section>
+          </div>
 
+          <Card className="visualization-card">
+            {graphQuery.isError ? (
+              <div className="panel-message panel-message--error" role="alert">
+                {errorText(graphQuery.error)}
+              </div>
+            ) : graphQuery.isPending && selectedCaseId !== null ? (
+              <div className="panel-message">Loading case data…</div>
+            ) : activeTab === 'graph' ? (
+              <>
+                <GraphView
+                  entities={filteredEntities}
+                  onSelect={selectEntity}
+                  relations={relations}
+                  selectedEntityId={selectedEntityId}
+                />
+                <div aria-label="Entity type legend" className="graph-legend">
+                  {(
+                    [
+                      ['domain', 'Domain'],
+                      ['ip', 'IP address'],
+                      ['nameserver', 'Nameserver'],
+                    ] as const
+                  ).map(([type, label]) => (
+                    <Badge key={type} variant={type}>
+                      <span className={`entity-shape entity-shape--${type}`} />
+                      {label}
+                    </Badge>
+                  ))}
+                </div>
+              </>
+            ) : activeTab === 'table' ? (
+              <div className="table-view">
+                <ResultsTable
+                  entities={filteredEntities}
+                  onSelect={(entity) => selectEntity(entity.id)}
+                  relations={relations}
+                  selectedEntityId={selectedEntityId}
+                />
+              </div>
+            ) : (
+              <div className="report-placeholder">
+                <ClipboardList aria-hidden="true" size={26} />
+                <h2>Report view is not available yet</h2>
+                <p>
+                  Collected entities and relations remain available in the
+                  table.
+                </p>
+              </div>
+            )}
+          </Card>
+          <div className="investigation-footer">
+            <span>{selectedCase?.name ?? 'Select a case to investigate'}</span>
+            <span>Evidence is stored locally in this browser.</span>
+          </div>
+        </main>
+
+        <aside aria-label="Selected entity details" className="details-column">
           <EntityDetails
             entities={entities}
             entity={selectedEntity}
             onSelectEntity={selectEntity}
             relations={relations}
           />
-        </div>
+        </aside>
+      </div>
+    );
+  }
 
-        <footer className="main-footer">
-          <span>Trace · Passive public-source research</span>
-          <span>Respect source terms, privacy, and applicable laws.</span>
-        </footer>
+  return (
+    <div className="home-screen">
+      <header className="home-header">
+        <Logo onClick={navigateTo('home')} />
+        <nav aria-label="Home navigation" className="home-nav">
+          <a href="#sources" onClick={navigateTo('sources')}>
+            Sources
+          </a>
+          <a href="#settings" onClick={navigateTo('settings')}>
+            Settings
+          </a>
+          <Badge className="home-passive-badge">
+            <ShieldCheck aria-hidden="true" size={14} />
+            Passive mode
+          </Badge>
+        </nav>
+      </header>
+
+      <main>
+        <section className="home-hero">
+          <div className="hero-symbol">
+            <Radar aria-hidden="true" size={28} strokeWidth={1.6} />
+          </div>
+          <p className="eyebrow">Passive intelligence workspace</p>
+          <h1>Trace public footprints</h1>
+          <p className="hero-subtitle">
+            Passive research from open sources, stored only in your browser.
+          </p>
+          <SearchForm
+            isInvestigating={isInvestigating}
+            onSubmit={(event) => void handleInvestigation(event)}
+            onTypeChange={setTargetType}
+            onValueChange={setTargetValue}
+            type={targetType}
+            value={targetValue}
+          />
+          {formError ? (
+            <p className="form-error" role="alert">
+              {formError}
+            </p>
+          ) : null}
+          <div aria-label="Common target types" className="home-type-chips">
+            {homeTypeChips.map((type) => {
+              const Icon = typeIcons[type];
+              return (
+                <button
+                  aria-pressed={targetType === type}
+                  className={`home-type-chip ${
+                    targetType === type ? 'home-type-chip--active' : ''
+                  }`}
+                  key={type}
+                  onClick={() => setTargetType(type)}
+                  type="button"
+                >
+                  <Icon aria-hidden="true" size={14} />
+                  {typeLabels[type]}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        <section aria-labelledby="recent-cases-title" className="recent-cases">
+          <div className="recent-cases-heading">
+            <div>
+              <p className="eyebrow">Workspace</p>
+              <h2 id="recent-cases-title">Recent cases</h2>
+            </div>
+            <Button onClick={toggleCaseForm} variant="outline">
+              <Plus aria-hidden="true" size={16} />
+              New case
+            </Button>
+          </div>
+          {showCaseForm ? (
+            <form
+              className="home-case-form"
+              onSubmit={(event) => void handleCreateCase(event)}
+            >
+              <label className="sr-only" htmlFor="home-case-name">
+                Case name
+              </label>
+              <Input
+                autoFocus
+                id="home-case-name"
+                onChange={(event) => setCaseName(event.target.value)}
+                placeholder="Case name"
+                value={caseName}
+              />
+              <Button disabled={createCaseMutation.isPending} type="submit">
+                Create case
+              </Button>
+            </form>
+          ) : null}
+          {casesQuery.isError ? (
+            <p className="form-error" role="alert">
+              {errorText(casesQuery.error)}
+            </p>
+          ) : casesQuery.isPending ? (
+            <p className="muted-copy">Loading recent cases…</p>
+          ) : cases.length === 0 ? (
+            <Card className="home-empty-state">
+              <FolderKanban aria-hidden="true" size={24} />
+              <p>No cases yet</p>
+              <span>
+                Investigate a public target or create a case to begin.
+              </span>
+            </Card>
+          ) : (
+            <div className="case-grid">
+              {cases.slice(0, 6).map((caseRecord) => (
+                <CaseCard
+                  caseRecord={caseRecord}
+                  key={caseRecord.id}
+                  onOpen={openCase}
+                />
+              ))}
+            </div>
+          )}
+        </section>
       </main>
+
+      <footer className="acceptable-use">
+        <ShieldCheck aria-hidden="true" size={17} />
+        <p>
+          <strong>Acceptable use</strong>
+          <span>
+            For lawful security research, journalism, and fact-checking. Do not
+            use Trace to stalk or target private individuals, harvest
+            credentials, or exploit systems.
+          </span>
+        </p>
+      </footer>
     </div>
   );
 }

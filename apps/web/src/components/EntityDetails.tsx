@@ -1,4 +1,7 @@
+import { Expand, Pin, Server } from 'lucide-react';
 import type { EntityRecord, RelationRecord } from '@trace/storage';
+import { entityTypeLabel, getEntityVisualType } from '../lib/entity-view.js';
+import { Badge, Button, Card } from './ui.js';
 
 interface EntityDetailsProps {
   readonly entity: EntityRecord | undefined;
@@ -15,17 +18,18 @@ export function EntityDetails({
 }: EntityDetailsProps): React.JSX.Element {
   if (entity === undefined) {
     return (
-      <section className="panel details-panel">
-        <p className="eyebrow">Entity details</p>
-        <div className="details-empty">
-          <span className="empty-icon">◈</span>
-          <p>Select an entity to inspect its evidence.</p>
+      <Card className="details-panel details-empty">
+        <p className="eyebrow">Selected entity</p>
+        <div className="details-empty-content">
+          <Server aria-hidden="true" size={25} strokeWidth={1.5} />
+          <p>Select a node or table row to inspect its evidence.</p>
         </div>
-      </section>
+      </Card>
     );
   }
 
-  const connections = relations
+  const visualType = getEntityVisualType(entity, relations);
+  const connectedRelations = relations
     .filter(
       (relation) => relation.from === entity.id || relation.to === entity.id,
     )
@@ -36,59 +40,92 @@ export function EntityDetails({
         entity: entities.find((candidate) => candidate.id === otherId),
       };
     });
+  const sources = [
+    ...new Set(connectedRelations.map(({ relation }) => relation.source)),
+  ];
 
   return (
-    <section className="panel details-panel">
-      <div className="section-heading">
+    <Card className="details-panel">
+      <div className="details-heading">
         <div>
-          <p className="eyebrow">Entity details</p>
-          <h2>{entity.type}</h2>
+          <p className="eyebrow">Selected entity</p>
+          <h2 className="mono-text detail-entity-name">{entity.value}</h2>
         </div>
-        <span className="type-pill">{entity.type}</span>
       </div>
-      <div className="detail-block">
-        <span className="detail-label">Value</span>
-        <strong className="detail-value">{entity.value}</strong>
-      </div>
-      <div className="detail-block">
-        <span className="detail-label">Connections</span>
-        {connections.length === 0 ? (
-          <span className="muted-copy">No relations recorded.</span>
+      <div className="detail-chips">
+        <Badge variant={visualType === 'other' ? 'default' : visualType}>
+          <span className={`entity-shape entity-shape--${visualType}`} />
+          {entityTypeLabel(visualType)}
+        </Badge>
+        {sources.length === 0 ? (
+          <Badge variant="default">Seed entity</Badge>
         ) : (
-          <ul className="connection-list">
-            {connections.map(({ relation, entity: connectedEntity }) => (
+          sources.map((source) => (
+            <Badge key={source} variant="default">
+              Found by {source}
+            </Badge>
+          ))
+        )}
+      </div>
+
+      <section className="detail-section" aria-labelledby="relations-title">
+        <h3 id="relations-title">Relations</h3>
+        {connectedRelations.length === 0 ? (
+          <p className="detail-muted">No relations recorded.</p>
+        ) : (
+          <ul className="relation-list">
+            {connectedRelations.map(({ relation, entity: connectedEntity }) => (
               <li
-                className="connection-item"
+                className="relation-row"
                 key={`${relation.from}-${relation.to}-${relation.kind}`}
               >
-                <span className="connection-kind">{relation.kind}</span>
+                <span className="relation-kind mono-text">{relation.kind}</span>
                 {connectedEntity === undefined ? (
-                  <span className="muted-copy">Unknown entity</span>
+                  <span className="detail-muted">Unknown entity</span>
                 ) : (
                   <button
-                    className="connection-link"
+                    className="relation-entity mono-text"
                     onClick={() => onSelectEntity(connectedEntity.id)}
                     type="button"
                   >
                     {connectedEntity.value}
                   </button>
                 )}
-                <span className="connection-source">{relation.source}</span>
               </li>
             ))}
           </ul>
         )}
-      </div>
-      <div className="detail-block">
-        <span className="detail-label">Metadata</span>
+      </section>
+
+      <section className="detail-section" aria-labelledby="metadata-title">
+        <h3 id="metadata-title">Metadata</h3>
         {Object.keys(entity.meta ?? {}).length === 0 ? (
-          <span className="muted-copy">No metadata collected.</span>
+          <p className="detail-muted">No metadata collected.</p>
         ) : (
-          <pre className="metadata-block">
+          <pre className="metadata-block mono-text">
             {JSON.stringify(entity.meta, null, 2)}
           </pre>
         )}
+      </section>
+
+      <div className="detail-actions">
+        <Button
+          disabled
+          title="Node pinning is not implemented yet."
+          variant="outline"
+        >
+          <Pin aria-hidden="true" size={15} />
+          Pin node
+        </Button>
+        <Button
+          disabled
+          title="Collector expansion is not implemented yet."
+          variant="outline"
+        >
+          <Expand aria-hidden="true" size={15} />
+          Expand
+        </Button>
       </div>
-    </section>
+    </Card>
   );
 }

@@ -1,68 +1,139 @@
+import { Activity, Check, Circle, LoaderCircle, X } from 'lucide-react';
 import type { ProgressEvent } from '@trace/core';
+import { Badge, Card } from './ui.js';
 
-function describeEvent(event: ProgressEvent): string {
-  switch (event.type) {
-    case 'entity-discovered':
-      return `Discovered ${event.entity.type}: ${event.entity.value}`;
-    case 'collector-started':
-      return `${event.collectorName} started for ${event.entity.value}`;
-    case 'collector-completed':
-      return `${event.collectorName} completed`;
-    case 'collector-failed':
-      return `${event.collectorName} failed: ${event.message}`;
-    case 'investigation-completed':
-      return `Investigation ${event.status} — ${event.entityCount} entities, ${event.relationCount} relations`;
+const SOURCES = [
+  { id: 'dns-over-https', label: 'DNS' },
+  { id: 'rdap', label: 'RDAP' },
+  { id: 'crt.sh', label: 'crt.sh' },
+] as const;
+
+type SourceStatus = 'done' | 'running' | 'failed' | 'queued';
+
+function sourceStatus(
+  collectorName: string,
+  events: readonly ProgressEvent[],
+): SourceStatus {
+  let status: SourceStatus = 'queued';
+  for (const event of events) {
+    if (
+      event.type === 'collector-started' ||
+      event.type === 'collector-completed' ||
+      event.type === 'collector-failed'
+    ) {
+      if (event.collectorName !== collectorName) {
+        continue;
+      }
+      status =
+        event.type === 'collector-started'
+          ? 'running'
+          : event.type === 'collector-completed'
+            ? 'done'
+            : 'failed';
+    }
   }
+  return status;
 }
 
-function eventTone(event: ProgressEvent): string {
-  if (event.type === 'collector-failed') {
-    return 'text-rose-300';
+function statusIcon(status: SourceStatus): React.JSX.Element {
+  switch (status) {
+    case 'done':
+      return <Check aria-hidden="true" size={12} />;
+    case 'running':
+      return (
+        <LoaderCircle aria-hidden="true" className="source-spinner" size={12} />
+      );
+    case 'failed':
+      return <X aria-hidden="true" size={12} />;
+    case 'queued':
+      return <Circle aria-hidden="true" size={10} />;
   }
-  if (event.type === 'investigation-completed') {
-    return event.status === 'completed' ? 'text-emerald-300' : 'text-amber-300';
-  }
-  return 'text-slate-300';
 }
 
 interface ProgressFeedProps {
   readonly events: ProgressEvent[];
   readonly isInvestigating: boolean;
+  readonly target: string;
 }
 
 export function ProgressFeed({
   events,
   isInvestigating,
+  target,
 }: ProgressFeedProps): React.JSX.Element {
+  const statuses = SOURCES.map((source) => ({
+    ...source,
+    status: sourceStatus(source.id, events),
+  }));
+  const processed = statuses.filter(
+    ({ status }) => status === 'done' || status === 'failed',
+  ).length;
+  const percentage = Math.round((processed / SOURCES.length) * 100);
+
   return (
-    <section className="panel progress-panel" aria-live="polite">
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">Run activity</p>
-          <h2>Investigation progress</h2>
+    <Card className="progress-card">
+      <div className="progress-card-header">
+        <div className="progress-target">
+          <span className="progress-icon">
+            <Activity aria-hidden="true" size={17} />
+          </span>
+          <div className="progress-copy">
+            <span className="muted-label">
+              {isInvestigating ? 'Investigating' : 'Latest investigation'}
+            </span>
+            <strong className="mono-text">
+              {target || 'No target selected'}
+            </strong>
+          </div>
         </div>
-        <span className={`status-pill ${isInvestigating ? 'is-live' : ''}`}>
-          <span className="status-dot" />
-          {isInvestigating ? 'Running' : 'Idle'}
+        <Badge variant={isInvestigating ? 'running' : 'default'}>
+          <span
+            className={`state-dot ${
+              isInvestigating ? 'state-dot--running' : 'state-dot--queued'
+            }`}
+          />
+          {isInvestigating ? 'Running' : 'Passive mode'}
+        </Badge>
+      </div>
+      <div className="progress-meta">
+        <span>
+          {processed} of {SOURCES.length} sources
+        </span>
+        <span>
+          {events.length === 0 ? 'Waiting to start' : 'Live source activity'}
         </span>
       </div>
-      {events.length === 0 ? (
-        <p className="muted-copy">
-          Progress events will appear here when an investigation starts.
-        </p>
-      ) : (
-        <ol className="progress-list">
-          {events.map((event, index) => (
-            <li
-              className={`progress-item ${eventTone(event)}`}
-              key={`${event.type}-${index}`}
-            >
-              <span className="progress-marker" />
-              <span>{describeEvent(event)}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-    </section>
+      <div
+        aria-label={`${percentage}% of sources processed`}
+        aria-valuemax={100}
+        aria-valuemin={0}
+        aria-valuenow={percentage}
+        className="progress-track"
+        role="progressbar"
+      >
+        <span style={{ width: `${percentage}%` }} />
+      </div>
+      <div className="source-status-list">
+        {statuses.map((source) => (
+          <Badge
+            className={`source-status source-status--${source.status}`}
+            key={source.id}
+            variant={
+              source.status === 'done'
+                ? 'done'
+                : source.status === 'running'
+                  ? 'running'
+                  : source.status === 'failed'
+                    ? 'partial'
+                    : 'queued'
+            }
+          >
+            {statusIcon(source.status)}
+            {source.label}
+            <span className="source-status-label">{source.status}</span>
+          </Badge>
+        ))}
+      </div>
+    </Card>
   );
 }

@@ -46,85 +46,91 @@ export function EntityDetails({
 
   return (
     <Card className="details-panel">
-      <div className="details-heading">
-        <div>
-          <p className="eyebrow">Selected entity</p>
-          <h2 className="mono-text detail-entity-name">{entity.value}</h2>
+      <div className="details-content" key={entity.id}>
+        <div className="details-heading">
+          <div>
+            <p className="eyebrow">Selected entity</p>
+            <h2 className="mono-text detail-entity-name">{entity.value}</h2>
+          </div>
         </div>
-      </div>
-      <div className="detail-chips">
-        <Badge variant={visualType === 'other' ? 'default' : visualType}>
-          <span className={`entity-shape entity-shape--${visualType}`} />
-          {entityTypeLabel(visualType)}
-        </Badge>
-        {sources.length === 0 ? (
-          <Badge variant="default">Seed entity</Badge>
-        ) : (
-          sources.map((source) => (
-            <Badge key={source} variant="default">
-              Found by {source}
-            </Badge>
-          ))
-        )}
-      </div>
+        <div className="detail-chips">
+          <Badge variant={visualType === 'other' ? 'default' : visualType}>
+            <span className={`entity-shape entity-shape--${visualType}`} />
+            {entityTypeLabel(visualType)}
+          </Badge>
+          {sources.length === 0 ? (
+            <Badge variant="default">Seed entity</Badge>
+          ) : (
+            sources.map((source) => (
+              <Badge key={source} variant="default">
+                Found by {source}
+              </Badge>
+            ))
+          )}
+        </div>
 
-      <section className="detail-section" aria-labelledby="relations-title">
-        <h3 id="relations-title">Relations</h3>
-        {connectedRelations.length === 0 ? (
-          <p className="detail-muted">No relations recorded.</p>
-        ) : (
-          <ul className="relation-list">
-            {connectedRelations.map(({ relation, entity: connectedEntity }) => (
-              <li
-                className="relation-row"
-                key={`${relation.from}-${relation.to}-${relation.kind}`}
-              >
-                <span className="relation-kind mono-text">{relation.kind}</span>
-                {connectedEntity === undefined ? (
-                  <span className="detail-muted">Unknown entity</span>
-                ) : (
-                  <button
-                    className="relation-entity mono-text"
-                    onClick={() => onSelectEntity(connectedEntity.id)}
-                    type="button"
+        <section className="detail-section" aria-labelledby="relations-title">
+          <h3 id="relations-title">Relations</h3>
+          {connectedRelations.length === 0 ? (
+            <p className="detail-muted">No relations recorded.</p>
+          ) : (
+            <ul className="relation-list">
+              {connectedRelations.map(
+                ({ relation, entity: connectedEntity }) => (
+                  <li
+                    className="relation-row"
+                    key={`${relation.from}-${relation.to}-${relation.kind}`}
                   >
-                    {connectedEntity.value}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+                    <span className="relation-kind mono-text">
+                      {relation.kind}
+                    </span>
+                    {connectedEntity === undefined ? (
+                      <span className="detail-muted">Unknown entity</span>
+                    ) : (
+                      <button
+                        className="relation-entity mono-text"
+                        onClick={() => onSelectEntity(connectedEntity.id)}
+                        type="button"
+                      >
+                        {connectedEntity.value}
+                      </button>
+                    )}
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+        </section>
 
-      <section className="detail-section" aria-labelledby="metadata-title">
-        <h3 id="metadata-title">Metadata</h3>
-        {Object.keys(entity.meta ?? {}).length === 0 ? (
-          <p className="detail-muted">No metadata collected.</p>
-        ) : (
-          <pre className="metadata-block mono-text">
-            {JSON.stringify(entity.meta, null, 2)}
-          </pre>
-        )}
-      </section>
+        <section className="detail-section" aria-labelledby="metadata-title">
+          <h3 id="metadata-title">Metadata</h3>
+          {Object.keys(entity.meta ?? {}).length === 0 ? (
+            <p className="detail-muted">No metadata collected.</p>
+          ) : (
+            <pre className="metadata-block mono-text">
+              {JSON.stringify(entity.meta, null, 2)}
+            </pre>
+          )}
+        </section>
 
-      <div className="detail-actions">
-        <Button
-          disabled
-          title="Node pinning is not implemented yet."
-          variant="outline"
-        >
-          <Pin aria-hidden="true" size={15} />
-          Pin node
-        </Button>
-        <Button
-          disabled
-          title="Collector expansion is not implemented yet."
-          variant="outline"
-        >
-          <Expand aria-hidden="true" size={15} />
-          Expand
-        </Button>
+        <div className="detail-actions">
+          <Button
+            disabled
+            title="Node pinning is not implemented yet."
+            variant="outline"
+          >
+            <Pin aria-hidden="true" size={15} />
+            Pin node
+          </Button>
+          <Button
+            disabled
+            title="Collector expansion is not implemented yet."
+            variant="outline"
+          >
+            <Expand aria-hidden="true" size={15} />
+            Expand
+          </Button>
+        </div>
       </div>
     </Card>
   );

@@ -69,6 +69,16 @@ export function ProgressFeed({
     ({ status }) => status === 'done' || status === 'failed',
   ).length;
   const percentage = Math.round((processed / SOURCES.length) * 100);
+  const observedDepth = events.reduce(
+    (maximum, event) =>
+      event.type === 'investigation-completed'
+        ? maximum
+        : Math.max(maximum, event.depth),
+    0,
+  );
+  const hasObservedDepth = events.some(
+    (event) => event.type !== 'investigation-completed',
+  );
 
   return (
     <Card className="progress-card">
@@ -95,12 +105,15 @@ export function ProgressFeed({
           {isInvestigating ? 'Running' : 'Passive mode'}
         </Badge>
       </div>
-      <div className="progress-meta">
-        <span>
-          {processed} of {SOURCES.length} sources
+      <div aria-live="polite" className="progress-meta">
+        <span className="mono-text">
+          {processed}/{SOURCES.length} sources · depth{' '}
+          {hasObservedDepth ? observedDepth : '—'}
         </span>
         <span>
-          {events.length === 0 ? 'Waiting to start' : 'Live source activity'}
+          {events.length === 0
+            ? 'No source activity yet'
+            : 'Source activity recorded'}
         </span>
       </div>
       <div
@@ -108,7 +121,9 @@ export function ProgressFeed({
         aria-valuemax={100}
         aria-valuemin={0}
         aria-valuenow={percentage}
-        className="progress-track"
+        className={`progress-track ${
+          isInvestigating ? 'progress-track--running' : ''
+        }`}
         role="progressbar"
       >
         <span style={{ width: `${percentage}%` }} />
@@ -124,11 +139,13 @@ export function ProgressFeed({
                 : source.status === 'running'
                   ? 'running'
                   : source.status === 'failed'
-                    ? 'partial'
+                    ? 'failed'
                     : 'queued'
             }
           >
-            {statusIcon(source.status)}
+            <span className="source-status-icon" key={source.status}>
+              {statusIcon(source.status)}
+            </span>
             {source.label}
             <span className="source-status-label">{source.status}</span>
           </Badge>

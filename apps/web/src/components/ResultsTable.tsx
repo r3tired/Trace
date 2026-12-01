@@ -84,9 +84,9 @@ export function ResultsTable({
           {table.getRowModel().rows.map((row) => (
             <tr
               aria-selected={row.original.id === selectedEntityId}
-              className={
+              className={`results-row ${
                 row.original.id === selectedEntityId ? 'selected-row' : ''
-              }
+              }`}
               key={row.id}
               onClick={() => onSelect(row.original)}
               onKeyDown={(event) => {
@@ -94,6 +94,12 @@ export function ResultsTable({
                   event.preventDefault();
                   onSelect(row.original);
                 }
+              }}
+              style={{
+                animationDelay:
+                  entities.length <= 500
+                    ? `${Math.min(row.index, 10) * 30}ms`
+                    : '0ms',
               }}
               tabIndex={0}
             >

@@ -12,7 +12,6 @@ import {
   Mail,
   Network,
   Plus,
-  Radar,
   Search,
   Settings,
   ShieldCheck,
@@ -25,6 +24,7 @@ import {
   type FormEvent,
   type MouseEventHandler,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { CaseCard } from './components/CaseCard.js';
 import { EntityDetails } from './components/EntityDetails.js';
 import { GraphView } from './components/GraphView.js';
@@ -157,6 +157,33 @@ function SearchForm({
   );
 }
 
+function TraceMark({ size }: { readonly size: number }): React.JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+    >
+      <path
+        d="M5 5h4v4H5zM15 3h4v4h-4zM15 17h4v4h-4z"
+        fill="currentColor"
+        fillOpacity="0.14"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M9 7h2.5a3.5 3.5 0 0 1 3.5 3.5V17M9 7l4 4"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
 function Logo({
   onClick,
 }: {
@@ -165,7 +192,7 @@ function Logo({
   return (
     <a className="brand-link" href="#home" onClick={onClick}>
       <span className="brand-symbol">
-        <Radar aria-hidden="true" size={19} strokeWidth={1.8} />
+        <TraceMark size={19} />
       </span>
       <span className="brand-name">Trace</span>
     </a>
@@ -251,6 +278,16 @@ export function App(): React.JSX.Element {
     selectedCase?.name ||
     '';
 
+  function transitionToScreen(target: AppScreen): void {
+    if (typeof document.startViewTransition === 'function') {
+      document.startViewTransition(() => {
+        flushSync(() => setScreen(target));
+      });
+      return;
+    }
+    setScreen(target);
+  }
+
   useEffect(() => {
     if (selectedCaseId === null && cases.length > 0) {
       selectCase(cases[0]?.id ?? null);
@@ -300,7 +337,7 @@ export function App(): React.JSX.Element {
         seed = existing;
       }
       selectEntity(seed.id);
-      setScreen('investigation');
+      transitionToScreen('investigation');
       setActiveTab('graph');
 
       await investigationService.runInvestigation(caseId, seed, {
@@ -320,7 +357,7 @@ export function App(): React.JSX.Element {
   function navigateTo(target: AppScreen) {
     return (event: React.MouseEvent<HTMLAnchorElement>): void => {
       event.preventDefault();
-      setScreen(target);
+      transitionToScreen(target);
       setFormError(null);
     };
   }
@@ -330,7 +367,7 @@ export function App(): React.JSX.Element {
     setInvestigationTarget('');
     setActiveTab('graph');
     setEntityFilter('all');
-    setScreen('investigation');
+    transitionToScreen('investigation');
   }
 
   function toggleCaseForm() {
@@ -343,7 +380,7 @@ export function App(): React.JSX.Element {
       <WorkspacePlaceholder
         description="Collector information will be available here in a later update."
         icon={Globe2}
-        onBack={() => setScreen('home')}
+        onBack={() => transitionToScreen('home')}
         title="Sources"
       />
     );
@@ -353,7 +390,7 @@ export function App(): React.JSX.Element {
       <WorkspacePlaceholder
         description="Audit entries are stored locally; the audit browser is not available yet."
         icon={ClipboardList}
-        onBack={() => setScreen('home')}
+        onBack={() => transitionToScreen('home')}
         title="Audit log"
       />
     );
@@ -363,7 +400,7 @@ export function App(): React.JSX.Element {
       <WorkspacePlaceholder
         description="Local settings and encrypted credential controls will be available here later."
         icon={Settings}
-        onBack={() => setScreen('home')}
+        onBack={() => transitionToScreen('home')}
         title="Settings"
       />
     );
@@ -635,12 +672,12 @@ export function App(): React.JSX.Element {
       <main>
         <section className="home-hero">
           <div className="hero-symbol">
-            <Radar aria-hidden="true" size={28} strokeWidth={1.6} />
+            <TraceMark size={28} />
           </div>
-          <p className="eyebrow">Passive intelligence workspace</p>
-          <h1>Trace public footprints</h1>
+          <p className="eyebrow">Public-source investigation</p>
+          <h1>Investigate public data</h1>
           <p className="hero-subtitle">
-            Passive research from open sources, stored only in your browser.
+            Passive source checks run in this browser; results stay here.
           </p>
           <SearchForm
             isInvestigating={isInvestigating}

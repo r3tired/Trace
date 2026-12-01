@@ -66,7 +66,11 @@ export function CaseCard({
         {summaryQuery.isError ? (
           <p className="case-card-error">Case summary is unavailable.</p>
         ) : summaryQuery.isPending ? (
-          <Badge variant="queued">Loading</Badge>
+          <span
+            aria-label="Loading case status"
+            className="case-summary-skeleton"
+            role="status"
+          />
         ) : (
           <Badge
             variant={

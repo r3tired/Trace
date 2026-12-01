@@ -438,7 +438,15 @@ export function App(): React.JSX.Element {
           ) : null}
           <nav aria-label="Recent cases" className="sidebar-case-list">
             {casesQuery.isPending ? (
-              <p className="sidebar-muted">Loading cases…</p>
+              <div
+                aria-label="Loading cases"
+                className="sidebar-skeleton-list"
+                role="status"
+              >
+                <span />
+                <span />
+                <span />
+              </div>
             ) : casesQuery.isError ? (
               <p className="sidebar-error">{errorText(casesQuery.error)}</p>
             ) : cases.slice(0, 3).length === 0 ? (
@@ -704,7 +712,20 @@ export function App(): React.JSX.Element {
               {errorText(casesQuery.error)}
             </p>
           ) : casesQuery.isPending ? (
-            <p className="muted-copy">Loading recent cases…</p>
+            <div
+              aria-label="Loading recent cases"
+              className="case-skeleton-list"
+              role="status"
+            >
+              {Array.from({ length: 3 }, (_, index) => (
+                <div className="case-skeleton-row" key={index}>
+                  <span className="case-skeleton-block case-skeleton-block--long" />
+                  <span className="case-skeleton-block case-skeleton-block--short" />
+                  <span className="case-skeleton-block case-skeleton-block--medium" />
+                  <span className="case-skeleton-block case-skeleton-block--short" />
+                </div>
+              ))}
+            </div>
           ) : cases.length === 0 ? (
             <Card className="home-empty-state">
               <FolderKanban aria-hidden="true" size={24} />

@@ -1,5 +1,6 @@
 import {
   Background,
+  BackgroundVariant,
   Controls,
   Handle,
   Position,
@@ -117,7 +118,7 @@ export function GraphView({
         labelStyle: {
           fill: 'var(--trace-muted)',
           fontFamily: 'var(--font-code)',
-          fontSize: 10,
+          fontSize: 11,
         },
         labelBgStyle: { fill: 'var(--trace-panel)' },
       }));
@@ -145,7 +146,12 @@ export function GraphView({
           onNodeClick={(_event, node) => onSelect(node.id)}
           proOptions={{ hideAttribution: true }}
         >
-          <Background color="var(--trace-border)" gap={24} size={1} />
+          <Background
+            color="var(--trace-border)"
+            gap={20}
+            size={1}
+            variant={BackgroundVariant.Dots}
+          />
           <Controls showInteractive={false} />
         </ReactFlow>
       )}

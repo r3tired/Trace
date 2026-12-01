@@ -68,6 +68,9 @@ export class DnsOverHttpsCollector implements Collector {
               headers: { accept: 'application/dns-json' },
             },
       );
+      if (answer.Status === 3) {
+        continue;
+      }
       if (answer.Status !== 0) {
         throw new Error(
           `DNS-over-HTTPS query for ${recordType.name} failed with status ${answer.Status}`,

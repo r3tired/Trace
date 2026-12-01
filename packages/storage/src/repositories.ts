@@ -68,10 +68,31 @@ export class GraphRepository {
           throw new Error(`Case "${caseId}" does not exist`);
         }
 
-        const entities: EntityRecord[] = result.entities.map((entity) => ({
-          ...entity,
-          caseId,
-        }));
+        const existingEntities =
+          result.entities.length === 0
+            ? []
+            : await this.database.entities
+                .where('[caseId+id]')
+                .anyOf(
+                  result.entities.map(
+                    (entity) => [caseId, entity.id] as [string, string],
+                  ),
+                )
+                .toArray();
+        const existingEntitiesById = new Map(
+          existingEntities.map((entity) => [entity.id, entity]),
+        );
+        const entities: EntityRecord[] = result.entities.map((entity) => {
+          const meta = {
+            ...existingEntitiesById.get(entity.id)?.meta,
+            ...entity.meta,
+          };
+          return {
+            ...entity,
+            ...(Object.keys(meta).length === 0 ? {} : { meta }),
+            caseId,
+          };
+        });
         const relations: RelationRecord[] = result.relations.map(
           (relation) => ({
             ...relation,

@@ -93,6 +93,41 @@ describe('IndexedDB repositories', () => {
     ]);
   });
 
+  it('merges new entity metadata with metadata already stored for the case', async () => {
+    const cases = new CasesRepository(database);
+    const graph = new GraphRepository(database);
+    const created = await cases.create('Metadata merge');
+    const seed = {
+      id: 'seed-domain',
+      type: 'domain' as const,
+      value: 'example.com',
+    };
+
+    await graph.saveInvestigation(created.id, seed.value, {
+      entities: [{ ...seed, meta: { rdap: { status: ['active'] } } }],
+      relations: [],
+      status: 'completed',
+    });
+    await graph.saveInvestigation(created.id, seed.value, {
+      entities: [{ ...seed, meta: { dns: { txt: ['v=spf1 -all'] } } }],
+      relations: [],
+      status: 'completed',
+    });
+
+    await expect(graph.get(created.id)).resolves.toMatchObject({
+      entities: [
+        {
+          ...seed,
+          caseId: created.id,
+          meta: {
+            rdap: { status: ['active'] },
+            dns: { txt: ['v=spf1 -all'] },
+          },
+        },
+      ],
+    });
+  });
+
   it('rolls back graph and audit writes when the case does not exist', async () => {
     const graph = new GraphRepository(database);
     const auditLog = new AuditLogRepository(database);

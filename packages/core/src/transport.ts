@@ -103,6 +103,12 @@ function retryDelay(
   return Math.min(baseDelayMs * 2 ** attempt, 30_000);
 }
 
+interface FetchAttempt {
+  readonly response: Response;
+  readonly payload?: unknown;
+  readonly bodyError?: unknown;
+}
+
 export class JsonTransport {
   private readonly allowedHosts: ReadonlySet<string>;
   private readonly fetchImpl: typeof fetch;
@@ -138,7 +144,7 @@ export class JsonTransport {
     options: FetchJsonOptions = {},
   ): Promise<T> {
     const url = this.validateUrl(target);
-    let response: Response | undefined;
+    let attemptResult: FetchAttempt | undefined;
 
     for (let attempt = 0; attempt <= this.options.retries; attempt += 1) {
       if (options.signal?.aborted) {
@@ -146,7 +152,25 @@ export class JsonTransport {
       }
 
       try {
-        response = await this.fetchWithTimeout(url, options);
+        attemptResult = await this.fetchWithTimeout(
+          url,
+          options,
+          async (response) => {
+            if (!response.ok) {
+              await response.arrayBuffer();
+              return { response };
+            }
+
+            try {
+              return { response, payload: await response.json() };
+            } catch (error) {
+              if (options.signal?.aborted || isAbortError(error)) {
+                throw error;
+              }
+              return { response, bodyError: error };
+            }
+          },
+        );
       } catch (error) {
         if (options.signal?.aborted || isAbortError(error)) {
           throw error;
@@ -162,11 +186,16 @@ export class JsonTransport {
       }
 
       if (
-        (response.status === 429 || response.status >= 500) &&
+        (attemptResult.response.status === 429 ||
+          attemptResult.response.status >= 500) &&
         attempt < this.options.retries
       ) {
         await waitForRetry(
-          retryDelay(response, attempt, this.options.retryBaseDelayMs),
+          retryDelay(
+            attemptResult.response,
+            attempt,
+            this.options.retryBaseDelayMs,
+          ),
           options.signal,
         );
         continue;
@@ -175,26 +204,22 @@ export class JsonTransport {
       break;
     }
 
-    if (response === undefined) {
+    if (attemptResult === undefined) {
       throw new TransportError('Request did not produce a response');
     }
-    if (!response.ok) {
+    if (!attemptResult.response.ok) {
       throw new TransportError(
-        `Request failed with status ${response.status}`,
-        response.status,
+        `Request failed with status ${attemptResult.response.status}`,
+        attemptResult.response.status,
       );
     }
-
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch (error) {
+    if (attemptResult.bodyError !== undefined) {
       throw new TransportError('Response was not valid JSON', undefined, {
-        cause: error,
+        cause: attemptResult.bodyError,
       });
     }
 
-    const parsed = schema.safeParse(payload);
+    const parsed = schema.safeParse(attemptResult.payload);
     if (!parsed.success) {
       throw new ResponseValidationError(
         `Response did not match the expected schema: ${parsed.error.message}`,
@@ -232,7 +257,8 @@ export class JsonTransport {
   private async fetchWithTimeout(
     url: URL,
     options: FetchJsonOptions,
-  ): Promise<Response> {
+    consumeResponse: (response: Response) => Promise<FetchAttempt>,
+  ): Promise<FetchAttempt> {
     const controller = new AbortController();
     let timedOut = false;
     const timeout = setTimeout(() => {
@@ -257,7 +283,8 @@ export class JsonTransport {
         signal: controller.signal,
         ...(options.headers === undefined ? {} : { headers: options.headers }),
       };
-      return await this.fetchImpl(url, requestInit);
+      const response = await this.fetchImpl(url, requestInit);
+      return await consumeResponse(response);
     } catch (error) {
       if (options.signal?.aborted) {
         throw abortError(options.signal);

@@ -84,6 +84,19 @@ describe('DNS-over-HTTPS collector', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('treats NXDOMAIN responses as empty answers', async () => {
+    const fetchImpl: typeof fetch = vi.fn(async () =>
+      Response.json({ Status: 3 }),
+    );
+
+    await expect(
+      new DnsOverHttpsCollector().run(domain, {
+        transport: createTransport('cloudflare-dns.com', fetchImpl),
+      }),
+    ).resolves.toEqual({ entities: [domain], relations: [] });
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+
   it('surfaces DNS response errors instead of treating them as empty records', async () => {
     const fetchImpl: typeof fetch = vi.fn(async () =>
       Response.json({ Status: 2 }),

@@ -160,4 +160,41 @@ describe('JsonTransport', () => {
     await vi.advanceTimersByTimeAsync(25);
     await assertion;
   });
+
+  it('keeps the timeout active while reading a stalled response body', async () => {
+    vi.useFakeTimers();
+    const fetchImpl: typeof fetch = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+        new Promise<Response>((resolve) => {
+          let controller: ReadableStreamDefaultController<Uint8Array>;
+          const body = new ReadableStream<Uint8Array>({
+            start(streamController) {
+              controller = streamController;
+              streamController.enqueue(new TextEncoder().encode('{"ok":'));
+            },
+          });
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              controller.error(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+          resolve(new Response(body));
+        }),
+    );
+    const transport = new JsonTransport(
+      ['api.example.test'],
+      { ...options, timeoutMs: 25, retries: 0 },
+      fetchImpl,
+    );
+    const request = transport.fetchJson(
+      'https://api.example.test/data',
+      z.object({ ok: z.boolean() }),
+    );
+    const assertion = expect(request).rejects.toThrow('Request timed out');
+
+    await vi.advanceTimersByTimeAsync(25);
+    await assertion;
+  });
 });

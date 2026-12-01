@@ -200,7 +200,9 @@ function Logo({
 }
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : 'Something went wrong.';
+  return error instanceof Error
+    ? error.message
+    : 'The operation could not be completed.';
 }
 
 export function App(): React.JSX.Element {

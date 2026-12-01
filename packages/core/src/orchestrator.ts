@@ -149,7 +149,14 @@ export class Orchestrator {
       const existing = entitiesByKey.get(key);
       if (existing !== undefined) {
         keyById.set(entity.id, key);
-        return { entity: existing, added: false };
+        const mergedMeta = { ...existing.meta, ...entity.meta };
+        const merged =
+          Object.keys(mergedMeta).length > 0
+            ? { ...existing, meta: mergedMeta }
+            : existing;
+        entitiesByKey.set(key, merged);
+        keyById.set(merged.id, key);
+        return { entity: merged, added: false };
       }
       if (entitiesByKey.size >= this.limits.maxEntities) {
         entityLimitReached = true;
@@ -183,7 +190,7 @@ export class Orchestrator {
 
       const jobs: CollectorJob[] = [];
       for (const entity of frontier) {
-        for (const collector of this.registry.matching(entity.type)) {
+        for (const collector of this.registry.matchingEntity(entity)) {
           jobs.push({ collector, entity, depth });
         }
       }

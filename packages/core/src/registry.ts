@@ -1,4 +1,4 @@
-import type { EntityType } from '@trace/shared';
+import type { Entity, EntityType } from '@trace/shared';
 import type { Collector } from './types.js';
 
 function assertPositiveInteger(value: number, label: string): void {
@@ -68,6 +68,15 @@ export class CollectorRegistry {
   matching(type: EntityType): readonly Collector[] {
     return this.getAll().filter(
       (collector) => collector.passive && collector.accepts.includes(type),
+    );
+  }
+
+  matchingEntity(entity: Entity): readonly Collector[] {
+    return this.getAll().filter(
+      (collector) =>
+        collector.passive &&
+        collector.accepts.includes(entity.type) &&
+        (collector.supports === undefined || collector.supports(entity)),
     );
   }
 }

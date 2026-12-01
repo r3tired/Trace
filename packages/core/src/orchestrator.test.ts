@@ -27,6 +27,9 @@ function makeCollector(
       retries: 1,
       retryBaseDelayMs: 0,
     },
+    ...(overrides.supports === undefined
+      ? {}
+      : { supports: overrides.supports }),
     run: overrides.run,
   };
 }
@@ -116,6 +119,53 @@ describe('Orchestrator', () => {
     expect(run).not.toHaveBeenCalled();
     expect(result.status).toBe('completed');
     expect(result.entities).toEqual([seed]);
+  });
+
+  it('merges metadata from collectors enriching the same entity', async () => {
+    const dns = makeCollector({
+      name: 'dns',
+      run: async (): Promise<CollectorResult> => ({
+        entities: [{ ...seed, meta: { dns: { txt: ['v=spf1 -all'] } } }],
+        relations: [],
+      }),
+    });
+    const rdap = makeCollector({
+      name: 'rdap',
+      run: async (): Promise<CollectorResult> => ({
+        entities: [{ ...seed, meta: { rdap: { status: ['active'] } } }],
+        relations: [],
+      }),
+    });
+
+    const result = await createOrchestrator([dns, rdap], 1).investigate(seed);
+
+    expect(result.entities).toEqual([
+      {
+        ...seed,
+        meta: {
+          dns: { txt: ['v=spf1 -all'] },
+          rdap: { status: ['active'] },
+        },
+      },
+    ]);
+  });
+
+  it('does not schedule collectors that do not support the entity value', async () => {
+    const run = vi.fn(async (): Promise<CollectorResult> => ({
+      entities: [],
+      relations: [],
+    }));
+
+    const result = await createOrchestrator([
+      makeCollector({
+        name: 'tld-specific',
+        supports: (entity) => entity.value.endsWith('.org'),
+        run,
+      }),
+    ]).investigate(seed);
+
+    expect(run).not.toHaveBeenCalled();
+    expect(result.status).toBe('completed');
   });
 
   it('caps unique entities and reports a partial result', async () => {

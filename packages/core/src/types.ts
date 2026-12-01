@@ -29,6 +29,7 @@ export interface Collector {
   readonly allowedHosts: readonly string[];
   readonly rateLimit: RateLimit;
   readonly requestPolicy: RequestPolicy;
+  supports?(input: Entity): boolean;
   run(input: Entity, context: CollectorContext): Promise<CollectorResult>;
 }
 

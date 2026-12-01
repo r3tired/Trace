@@ -20,7 +20,18 @@ pnpm test
 Collectors make HTTPS requests directly from the browser through the shared
 transport. Each collector is restricted to its own allowlisted service hosts;
 requests require the source to permit cross-origin access. Trace does not add a
-proxy to bypass CORS. Case storage is designed to remain local to the browser.
+proxy to bypass CORS. Cases, entities, relations, audit entries, and settings
+are stored locally in IndexedDB.
+API credentials must use `EncryptedSettingsRepository`, which encrypts values
+with Web Crypto and a user-supplied passphrase before writing them to IndexedDB.
+
+The initial collectors use Cloudflare DNS-over-HTTPS, selected RDAP registry
+hosts for `.com`, `.net`, `.org`, and `.uk`, and crt.sh. These endpoints were
+checked from a browser context for HTTPS and cross-origin access. The Internet
+Archive Wayback CDX endpoint did not return an `Access-Control-Allow-Origin`
+header during browser verification, so Trace does not include a Wayback
+collector. Options are to omit Wayback, import records manually, or separately
+approve a proxy design; Trace will not add a proxy silently.
 
 ## Acceptable use
 

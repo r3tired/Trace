@@ -14,7 +14,8 @@ const buttonVariants: Record<ButtonVariant, string> = {
   primary: 'border border-accent bg-accent text-on-accent hover:bg-accent/90',
   outline:
     'border border-border-strong bg-transparent text-text hover:bg-hover',
-  ghost: 'border border-transparent bg-transparent text-secondary hover:bg-hover',
+  ghost:
+    'border border-transparent bg-transparent text-secondary hover:bg-hover',
 };
 
 function classNames(...values: Array<string | undefined>): string {

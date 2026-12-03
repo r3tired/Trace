@@ -49,6 +49,25 @@ export class CasesRepository {
 export class GraphRepository {
   constructor(private readonly database: TraceDatabase) {}
 
+  async saveBatch(
+    caseId: string,
+    batch: Pick<InvestigationSnapshot, 'entities' | 'relations'>,
+  ): Promise<void> {
+    await this.database.transaction(
+      'rw',
+      [this.database.cases, this.database.entities, this.database.relations],
+      async () => {
+        const caseRecord = await this.database.cases.get(caseId);
+        if (caseRecord === undefined) {
+          throw new Error(`Case "${caseId}" does not exist`);
+        }
+
+        await this.writeGraph(caseId, batch);
+        await this.database.cases.update(caseId, { updatedAt: Date.now() });
+      },
+    );
+  }
+
   async saveInvestigation(
     caseId: string,
     target: string,
@@ -68,37 +87,7 @@ export class GraphRepository {
           throw new Error(`Case "${caseId}" does not exist`);
         }
 
-        const existingEntities =
-          result.entities.length === 0
-            ? []
-            : await this.database.entities
-                .where('[caseId+id]')
-                .anyOf(
-                  result.entities.map(
-                    (entity) => [caseId, entity.id] as [string, string],
-                  ),
-                )
-                .toArray();
-        const existingEntitiesById = new Map(
-          existingEntities.map((entity) => [entity.id, entity]),
-        );
-        const entities: EntityRecord[] = result.entities.map((entity) => {
-          const meta = {
-            ...existingEntitiesById.get(entity.id)?.meta,
-            ...entity.meta,
-          };
-          return {
-            ...entity,
-            ...(Object.keys(meta).length === 0 ? {} : { meta }),
-            caseId,
-          };
-        });
-        const relations: RelationRecord[] = result.relations.map(
-          (relation) => ({
-            ...relation,
-            caseId,
-          }),
-        );
+        await this.writeGraph(caseId, result);
         const occurredAt = Date.now();
         const auditEntry: AuditLogRecord = {
           caseId,
@@ -108,17 +97,65 @@ export class GraphRepository {
           occurredAt,
           details: {
             status: result.status,
-            entityCount: entities.length,
-            relationCount: relations.length,
+            entityCount: result.entities.length,
+            relationCount: result.relations.length,
+            ...(result.cancelled ? { note: 'Cancelled' as const } : {}),
+            ...(result.truncated === undefined
+              ? {}
+              : { truncated: result.truncated }),
           },
         };
 
-        await this.database.entities.bulkPut(entities);
-        await this.database.relations.bulkPut(relations);
         await this.database.auditLog.add(auditEntry);
         await this.database.cases.update(caseId, { updatedAt: occurredAt });
       },
     );
+  }
+
+  private async writeGraph(
+    caseId: string,
+    snapshot: Pick<InvestigationSnapshot, 'entities' | 'relations'>,
+  ): Promise<void> {
+    const entityIds = [...new Set(snapshot.entities.map(({ id }) => id))];
+    const existingEntities =
+      entityIds.length === 0
+        ? []
+        : await this.database.entities
+            .where('[caseId+id]')
+            .anyOf(entityIds.map((id) => [caseId, id] as [string, string]))
+            .toArray();
+    const existingEntitiesById = new Map(
+      existingEntities.map((entity) => [entity.id, entity]),
+    );
+    const entitiesById = new Map<string, EntityRecord>();
+    for (const entity of snapshot.entities) {
+      const meta = {
+        ...existingEntitiesById.get(entity.id)?.meta,
+        ...entitiesById.get(entity.id)?.meta,
+        ...entity.meta,
+      };
+      entitiesById.set(entity.id, {
+        ...entity,
+        ...(Object.keys(meta).length === 0 ? {} : { meta }),
+        caseId,
+      });
+    }
+
+    const relationsByKey = new Map<string, RelationRecord>();
+    for (const relation of snapshot.relations) {
+      relationsByKey.set(
+        JSON.stringify([
+          relation.from,
+          relation.to,
+          relation.kind,
+          relation.source,
+        ]),
+        { ...relation, caseId },
+      );
+    }
+
+    await this.database.entities.bulkPut([...entitiesById.values()]);
+    await this.database.relations.bulkPut([...relationsByKey.values()]);
   }
 
   async get(caseId: string): Promise<StoredGraph> {

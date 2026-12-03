@@ -1,4 +1,9 @@
-import type { Entity, EntityType, Relation } from '@trace/shared';
+import type {
+  Entity,
+  EntityType,
+  InvestigationLimits,
+  Relation,
+} from '@trace/shared';
 import type { JsonTransport } from './transport.js';
 
 export interface RateLimit {
@@ -16,6 +21,10 @@ export interface CollectorResult {
   readonly entities: Entity[];
   readonly relations: Relation[];
 }
+
+export type InvestigationSnapshotHandler = (
+  batch: CollectorResult,
+) => void | Promise<void>;
 
 export interface CollectorContext {
   readonly transport: JsonTransport;
@@ -72,6 +81,9 @@ export type ProgressEvent =
       readonly status: 'completed' | 'partial';
       readonly entityCount: number;
       readonly relationCount: number;
+    }
+  | {
+      readonly type: 'investigation-cancelled';
     };
 
 export interface InvestigationResult {
@@ -79,9 +91,18 @@ export interface InvestigationResult {
   readonly relations: Relation[];
   readonly errors: CollectorError[];
   readonly status: 'completed' | 'partial';
+  readonly cancelled?: boolean;
+  readonly truncated?: InvestigationTruncation;
+}
+
+export interface InvestigationTruncation {
+  readonly reason: 'maxEntities' | 'maxDepth';
+  readonly dropped: number;
 }
 
 export interface InvestigationOptions {
   readonly signal?: AbortSignal;
   readonly onProgress?: (event: ProgressEvent) => void;
+  readonly onSnapshot?: InvestigationSnapshotHandler;
+  readonly limits?: InvestigationLimits;
 }

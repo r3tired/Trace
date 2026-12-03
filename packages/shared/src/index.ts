@@ -1,5 +1,10 @@
 export { EntitySchema, EntityTypeSchema, RelationSchema } from './schemas.js';
 export {
+  DEFAULT_INVESTIGATION_LIMITS,
+  InvestigationLimitsSchema,
+} from './investigation-settings.js';
+export type { InvestigationLimits } from './investigation-settings.js';
+export {
   isValidEmail,
   isValidIp,
   normalizeDomain,

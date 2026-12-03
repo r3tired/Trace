@@ -48,7 +48,19 @@ export function createInvestigationService(
 
   return {
     async runInvestigation(caseId, seedEntity, options = {}) {
-      const result = await orchestrator.investigate(seedEntity, options);
+      await graphRepository.saveBatch(caseId, {
+        entities: [seedEntity],
+        relations: [],
+      });
+      const result = await orchestrator.investigate(seedEntity, {
+        ...options,
+        onSnapshot: async (batch) => {
+          if (batch.entities.length > 0 || batch.relations.length > 0) {
+            await graphRepository.saveBatch(caseId, batch);
+          }
+          await options.onSnapshot?.(batch);
+        },
+      });
       await graphRepository.saveInvestigation(caseId, seedEntity.value, result);
       return result;
     },

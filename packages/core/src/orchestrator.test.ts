@@ -186,6 +186,26 @@ describe('Orchestrator', () => {
 
     expect(result.entities).toHaveLength(2);
     expect(result.status).toBe('partial');
+    expect(result.truncated).toEqual({ reason: 'maxEntities', dropped: 1 });
+  });
+
+  it('reports entities left unexpanded when max depth is reached', async () => {
+    const collector = makeCollector({
+      name: 'depth-limited',
+      accepts: ['domain', 'ip'],
+      run: async (input): Promise<CollectorResult> => ({
+        entities:
+          input.type === 'domain'
+            ? [{ id: 'ip-one', type: 'ip', value: '192.0.2.1' }]
+            : [],
+        relations: [],
+      }),
+    });
+
+    const result = await createOrchestrator([collector], 1).investigate(seed);
+
+    expect(result.status).toBe('partial');
+    expect(result.truncated).toEqual({ reason: 'maxDepth', dropped: 1 });
   });
 
   it('reports malformed collector relations without accepting their entities', async () => {
@@ -276,5 +296,66 @@ describe('Orchestrator', () => {
     expect(startedAt).toHaveLength(2);
     expect(startedAt[1]! - startedAt[0]!).toBeGreaterThanOrEqual(100);
     expect(result.status).toBe('completed');
+  });
+
+  it('cancels a running collector and removes queued jobs without errors', async () => {
+    const controller = new AbortController();
+    let signalFirstIpStarted!: () => void;
+    const firstIpStarted = new Promise<void>((resolve) => {
+      signalFirstIpStarted = resolve;
+    });
+    const ipOne: Entity = {
+      id: 'ip-one',
+      type: 'ip',
+      value: '192.0.2.1',
+    };
+    const ipTwo: Entity = {
+      id: 'ip-two',
+      type: 'ip',
+      value: '192.0.2.2',
+    };
+    const collector = makeCollector({
+      name: 'abortable',
+      accepts: ['domain', 'ip'],
+      rateLimit: { maxRequests: 1, intervalMs: 100 },
+      run: vi.fn(async (input, context): Promise<CollectorResult> => {
+        if (input.type === 'domain') {
+          return { entities: [ipOne, ipTwo], relations: [] };
+        }
+
+        signalFirstIpStarted();
+        return await new Promise<CollectorResult>((_resolve, reject) => {
+          context.signal?.addEventListener(
+            'abort',
+            () => reject(context.signal?.reason),
+            { once: true },
+          );
+        });
+      }),
+    });
+    const snapshots: CollectorResult[] = [];
+    const progress: string[] = [];
+    const investigation = createOrchestrator([collector], 2).investigate(seed, {
+      signal: controller.signal,
+      onSnapshot: (batch) => {
+        snapshots.push(batch);
+      },
+      onProgress: (event) => progress.push(event.type),
+    });
+
+    await firstIpStarted;
+    controller.abort();
+    const result = await investigation;
+
+    expect(collector.run).toHaveBeenCalledTimes(2);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]?.entities).toEqual([ipOne, ipTwo]);
+    expect(result).toMatchObject({
+      status: 'partial',
+      cancelled: true,
+      errors: [],
+    });
+    expect(progress).toContain('investigation-cancelled');
+    expect(progress).not.toContain('collector-failed');
   });
 });

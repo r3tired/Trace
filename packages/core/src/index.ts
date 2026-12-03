@@ -13,6 +13,7 @@ export type {
   CollectorResult,
   InvestigationOptions,
   InvestigationResult,
+  InvestigationTruncation,
   ProgressEvent,
   RateLimit,
   RequestPolicy,

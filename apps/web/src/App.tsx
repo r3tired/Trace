@@ -1,6 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Entity, EntityType } from '@trace/shared';
-import { ENTITY_TYPES } from '@trace/shared';
+import type { InvestigationTruncation } from '@trace/core';
+import {
+  DEFAULT_INVESTIGATION_LIMITS,
+  InvestigationLimitsSchema,
+  ENTITY_TYPES,
+  type Entity,
+  type EntityType,
+  type InvestigationLimits,
+} from '@trace/shared';
 import type { CaseRecord } from '@trace/storage';
 import {
   Activity,
@@ -20,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   useEffect,
+  useRef,
   useState,
   type FormEvent,
   type MouseEventHandler,
@@ -36,6 +44,7 @@ import {
   casesRepository,
   graphRepository,
   investigationService,
+  settingsRepository,
 } from './lib/runtime.js';
 import { createSeedEntity } from './lib/targets.js';
 import {
@@ -47,6 +56,7 @@ import { useWorkspaceStore } from './store/useWorkspaceStore.js';
 type AppScreen = 'home' | 'investigation' | 'sources' | 'audit' | 'settings';
 type InvestigationTab = 'graph' | 'table' | 'report';
 type EntityFilter = 'all' | EntityVisualType;
+const INVESTIGATION_LIMITS_KEY = 'investigation-limits';
 
 const typeLabels: Record<EntityType, string> = {
   domain: 'Domain',
@@ -96,6 +106,7 @@ interface SearchFormProps {
   readonly onTypeChange: (type: EntityType) => void;
   readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   readonly isInvestigating: boolean;
+  readonly isSettingsReady: boolean;
 }
 
 function SearchForm({
@@ -105,6 +116,7 @@ function SearchForm({
   onTypeChange,
   onSubmit,
   isInvestigating,
+  isSettingsReady,
 }: SearchFormProps): React.JSX.Element {
   return (
     <form className="search-form" onSubmit={onSubmit}>
@@ -141,7 +153,9 @@ function SearchForm({
         value={value}
       />
       <Button
-        disabled={isInvestigating || value.trim().length === 0}
+        disabled={
+          isInvestigating || !isSettingsReady || value.trim().length === 0
+        }
         type="submit"
       >
         {isInvestigating ? (
@@ -154,6 +168,81 @@ function SearchForm({
         {isInvestigating ? 'Investigating' : 'Investigate'}
       </Button>
     </form>
+  );
+}
+
+interface InvestigationLimitsControlProps {
+  readonly depth: string;
+  readonly maxEntities: string;
+  readonly error: string | null;
+  readonly isDisabled: boolean;
+  readonly isSaving: boolean;
+  readonly onDepthChange: (value: string) => void;
+  readonly onMaxEntitiesChange: (value: string) => void;
+  readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}
+
+function InvestigationLimitsControl({
+  depth,
+  maxEntities,
+  error,
+  isDisabled,
+  isSaving,
+  onDepthChange,
+  onMaxEntitiesChange,
+  onSubmit,
+}: InvestigationLimitsControlProps): React.JSX.Element {
+  return (
+    <div className="investigation-limits">
+      <details>
+        <summary>
+          <Settings aria-hidden="true" size={14} />
+          Limits · depth {depth} · {maxEntities} entities
+        </summary>
+        <form className="investigation-limits-form" onSubmit={onSubmit}>
+          <label className="investigation-limit-field" htmlFor="max-depth">
+            <span>Depth</span>
+            <select
+              disabled={isDisabled}
+              id="max-depth"
+              onChange={(event) => onDepthChange(event.target.value)}
+              value={depth}
+            >
+              {[1, 2, 3, 4].map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="investigation-limit-field" htmlFor="max-entities">
+            <span>Max entities</span>
+            <Input
+              disabled={isDisabled}
+              id="max-entities"
+              max={1000}
+              min={50}
+              onChange={(event) => onMaxEntitiesChange(event.target.value)}
+              step={1}
+              type="number"
+              value={maxEntities}
+            />
+          </label>
+          <Button
+            disabled={isDisabled || isSaving}
+            type="submit"
+            variant="outline"
+          >
+            {isSaving ? 'Saving' : 'Save limits'}
+          </Button>
+        </form>
+      </details>
+      {error ? (
+        <p className="investigation-limits-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -227,6 +316,23 @@ export function App(): React.JSX.Element {
   const [caseName, setCaseName] = useState('');
   const [showCaseForm, setShowCaseForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [investigationLimits, setInvestigationLimits] =
+    useState<InvestigationLimits>(DEFAULT_INVESTIGATION_LIMITS);
+  const [depthDraft, setDepthDraft] = useState(
+    String(DEFAULT_INVESTIGATION_LIMITS.maxDepth),
+  );
+  const [maxEntitiesDraft, setMaxEntitiesDraft] = useState(
+    String(DEFAULT_INVESTIGATION_LIMITS.maxEntities),
+  );
+  const [areLimitsLoaded, setAreLimitsLoaded] = useState(false);
+  const [limitsError, setLimitsError] = useState<string | null>(null);
+  const [isSavingLimits, setIsSavingLimits] = useState(false);
+  const [truncation, setTruncation] = useState<InvestigationTruncation | null>(
+    null,
+  );
+  const [truncationLimits, setTruncationLimits] =
+    useState<InvestigationLimits | null>(null);
+  const investigationController = useRef<AbortController | null>(null);
 
   const casesQuery = useQuery({
     queryKey: ['cases'],
@@ -296,6 +402,42 @@ export function App(): React.JSX.Element {
     }
   }, [cases, selectedCaseId, selectCase]);
 
+  useEffect(() => {
+    let active = true;
+    const loadInvestigationLimits = async (): Promise<void> => {
+      try {
+        const setting = await settingsRepository.get(INVESTIGATION_LIMITS_KEY);
+        if (!active || setting === undefined) {
+          if (active) {
+            setAreLimitsLoaded(true);
+          }
+          return;
+        }
+        const parsed = InvestigationLimitsSchema.safeParse(setting.value);
+        if (!parsed.success) {
+          setLimitsError(
+            'Saved limits are invalid; default limits are active. Save valid limits to replace them.',
+          );
+          setAreLimitsLoaded(true);
+          return;
+        }
+        setInvestigationLimits(parsed.data);
+        setDepthDraft(String(parsed.data.maxDepth));
+        setMaxEntitiesDraft(String(parsed.data.maxEntities));
+        setAreLimitsLoaded(true);
+      } catch (error) {
+        if (active) {
+          setLimitsError(`Could not load saved limits: ${errorText(error)}`);
+          setAreLimitsLoaded(true);
+        }
+      }
+    };
+    void loadInvestigationLimits();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   async function handleCreateCase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);
@@ -303,6 +445,33 @@ export function App(): React.JSX.Element {
       await createCaseMutation.mutateAsync(caseName);
     } catch (error) {
       setFormError(errorText(error));
+    }
+  }
+
+  async function handleSaveInvestigationLimits(
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> {
+    event.preventDefault();
+    const parsed = InvestigationLimitsSchema.safeParse({
+      maxDepth: Number(depthDraft),
+      maxEntities: Number(maxEntitiesDraft),
+    });
+    if (!parsed.success) {
+      setLimitsError('Depth must be 1–4 and max entities must be 50–1000.');
+      return;
+    }
+
+    setIsSavingLimits(true);
+    try {
+      await settingsRepository.set(INVESTIGATION_LIMITS_KEY, parsed.data);
+      setInvestigationLimits(parsed.data);
+      setDepthDraft(String(parsed.data.maxDepth));
+      setMaxEntitiesDraft(String(parsed.data.maxEntities));
+      setLimitsError(null);
+    } catch (error) {
+      setLimitsError(`Could not save limits: ${errorText(error)}`);
+    } finally {
+      setIsSavingLimits(false);
     }
   }
 
@@ -318,9 +487,14 @@ export function App(): React.JSX.Element {
       return;
     }
 
+    const controller = new AbortController();
+    investigationController.current = controller;
     setIsInvestigating(true);
     clearProgress();
+    setTruncation(null);
+    setTruncationLimits(null);
     setInvestigationTarget(seed.value);
+    let graphRefreshTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       let caseId = selectedCaseId;
       if (caseId === null) {
@@ -342,9 +516,36 @@ export function App(): React.JSX.Element {
       transitionToScreen('investigation');
       setActiveTab('graph');
 
-      await investigationService.runInvestigation(caseId, seed, {
+      let lastGraphRefresh = 0;
+      const refreshGraph = (): void => {
+        const now = Date.now();
+        const elapsed = now - lastGraphRefresh;
+        if (elapsed >= 200) {
+          lastGraphRefresh = now;
+          void queryClient.invalidateQueries({ queryKey: ['graph', caseId] });
+          return;
+        }
+        if (graphRefreshTimer !== undefined) {
+          return;
+        }
+        graphRefreshTimer = setTimeout(() => {
+          graphRefreshTimer = undefined;
+          lastGraphRefresh = Date.now();
+          void queryClient.invalidateQueries({ queryKey: ['graph', caseId] });
+        }, 200 - elapsed);
+      };
+
+      const result = await investigationService.runInvestigation(caseId, seed, {
+        signal: controller.signal,
+        limits: investigationLimits,
         onProgress: addProgress,
+        onSnapshot: refreshGraph,
       });
+      setTruncation(result.truncated ?? null);
+      setTruncationLimits(result.truncated ? investigationLimits : null);
+      if (graphRefreshTimer !== undefined) {
+        clearTimeout(graphRefreshTimer);
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['graph', caseId] }),
         queryClient.invalidateQueries({ queryKey: ['cases'] }),
@@ -352,6 +553,12 @@ export function App(): React.JSX.Element {
     } catch (error) {
       setFormError(errorText(error));
     } finally {
+      if (graphRefreshTimer !== undefined) {
+        clearTimeout(graphRefreshTimer);
+      }
+      if (investigationController.current === controller) {
+        investigationController.current = null;
+      }
       setIsInvestigating(false);
     }
   }
@@ -369,6 +576,8 @@ export function App(): React.JSX.Element {
     setInvestigationTarget('');
     setActiveTab('graph');
     setEntityFilter('all');
+    setTruncation(null);
+    setTruncationLimits(null);
     transitionToScreen('investigation');
   }
 
@@ -525,6 +734,7 @@ export function App(): React.JSX.Element {
           <div className="investigation-search">
             <SearchForm
               isInvestigating={isInvestigating}
+              isSettingsReady={areLimitsLoaded}
               onSubmit={(event) => void handleInvestigation(event)}
               onTypeChange={setTargetType}
               onValueChange={setTargetValue}
@@ -536,13 +746,31 @@ export function App(): React.JSX.Element {
                 {formError}
               </p>
             ) : null}
+            <InvestigationLimitsControl
+              depth={depthDraft}
+              error={limitsError}
+              isDisabled={isInvestigating || isSavingLimits}
+              isSaving={isSavingLimits}
+              maxEntities={maxEntitiesDraft}
+              onDepthChange={setDepthDraft}
+              onMaxEntitiesChange={setMaxEntitiesDraft}
+              onSubmit={(event) => void handleSaveInvestigationLimits(event)}
+            />
           </div>
 
           <ProgressFeed
             events={progress}
             isInvestigating={isInvestigating}
+            onCancel={() => investigationController.current?.abort()}
             target={targetForProgress}
           />
+          {truncation ? (
+            <p className="truncation-notice" role="status">
+              {truncation.reason === 'maxEntities'
+                ? `Stopped at ${truncationLimits?.maxEntities ?? DEFAULT_INVESTIGATION_LIMITS.maxEntities} entities. Raise the limit to see more.`
+                : `Stopped at depth ${truncationLimits?.maxDepth ?? DEFAULT_INVESTIGATION_LIMITS.maxDepth}. Increase depth to expand more entities.`}
+            </p>
+          ) : null}
 
           <div className="view-toolbar">
             <nav aria-label="Investigation views" className="view-tabs">
@@ -683,6 +911,7 @@ export function App(): React.JSX.Element {
           </p>
           <SearchForm
             isInvestigating={isInvestigating}
+            isSettingsReady={areLimitsLoaded}
             onSubmit={(event) => void handleInvestigation(event)}
             onTypeChange={setTargetType}
             onValueChange={setTargetValue}
@@ -694,6 +923,16 @@ export function App(): React.JSX.Element {
               {formError}
             </p>
           ) : null}
+          <InvestigationLimitsControl
+            depth={depthDraft}
+            error={limitsError}
+            isDisabled={isInvestigating || isSavingLimits}
+            isSaving={isSavingLimits}
+            maxEntities={maxEntitiesDraft}
+            onDepthChange={setDepthDraft}
+            onMaxEntitiesChange={setMaxEntitiesDraft}
+            onSubmit={(event) => void handleSaveInvestigationLimits(event)}
+          />
           <div aria-label="Common target types" className="home-type-chips">
             {homeTypeChips.map((type) => {
               const Icon = typeIcons[type];

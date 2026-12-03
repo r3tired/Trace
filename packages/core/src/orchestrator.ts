@@ -1,6 +1,7 @@
 import PQueue from 'p-queue';
 import {
   EntitySchema,
+  InvestigationLimitsSchema,
   RelationSchema,
   type Entity,
   type Relation,
@@ -132,7 +133,13 @@ export class Orchestrator {
     const relationsByKey = new Map<string, Relation>();
     const errors: CollectorError[] = [];
     const onProgress = options.onProgress ?? (() => undefined);
-    let entityLimitReached = false;
+    const limits =
+      options.limits === undefined
+        ? this.limits
+        : InvestigationLimitsSchema.parse(options.limits);
+    validateLimit(limits.maxDepth, 'maxDepth', true);
+    validateLimit(limits.maxEntities, 'maxEntities', false);
+    const droppedEntityKeys = new Set<string>();
 
     const addEntity = (
       entity: Entity,
@@ -158,8 +165,8 @@ export class Orchestrator {
         keyById.set(merged.id, key);
         return { entity: merged, added: false };
       }
-      if (entitiesByKey.size >= this.limits.maxEntities) {
-        entityLimitReached = true;
+      if (entitiesByKey.size >= limits.maxEntities) {
+        droppedEntityKeys.add(key);
         return { entity: undefined, added: false };
       }
 
@@ -183,10 +190,12 @@ export class Orchestrator {
     let frontier = [seedEntity];
     for (
       let depth = 0;
-      depth < this.limits.maxDepth && frontier.length > 0;
+      depth < limits.maxDepth && frontier.length > 0;
       depth += 1
     ) {
-      throwIfAborted(options.signal);
+      if (options.signal?.aborted) {
+        break;
+      }
 
       const jobs: CollectorJob[] = [];
       for (const entity of frontier) {
@@ -195,46 +204,61 @@ export class Orchestrator {
         }
       }
 
-      const executions = await Promise.allSettled(
-        jobs.map((job) => this.execute(job, options, onProgress)),
-      );
-      throwIfAborted(options.signal);
-
       const nextFrontier: Entity[] = [];
-      for (let index = 0; index < executions.length; index += 1) {
-        const execution = executions[index];
-        const job = jobs[index];
-        if (execution === undefined || job === undefined) {
-          continue;
-        }
+      const snapshotErrors: unknown[] = [];
+      await Promise.all(
+        jobs.map(async (job) => {
+          let execution: CollectorExecution;
+          try {
+            execution = await this.execute(job, options, onProgress);
+          } catch (error) {
+            if (options.signal?.aborted) {
+              return;
+            }
+            const message = errorMessage(error);
+            errors.push({
+              collectorName: job.collector.name,
+              entityId: job.entity.id,
+              message,
+            });
+            onProgress({
+              type: 'collector-failed',
+              collectorName: job.collector.name,
+              entity: job.entity,
+              depth: job.depth,
+              message,
+            });
+            return;
+          }
 
-        if (execution.status === 'rejected') {
-          const message = errorMessage(execution.reason);
-          errors.push({
-            collectorName: job.collector.name,
-            entityId: job.entity.id,
-            message,
-          });
-          onProgress({
-            type: 'collector-failed',
-            collectorName: job.collector.name,
-            entity: job.entity,
-            depth: job.depth,
-            message,
-          });
-          continue;
-        }
+          let batch: CollectorResult;
+          try {
+            batch = this.mergeResult(
+              execution,
+              depth + 1,
+              entitiesByKey,
+              keyById,
+              relationsByKey,
+              addEntity,
+            );
+            nextFrontier.push(...batch.entities);
+          } catch (error) {
+            const message = errorMessage(error);
+            errors.push({
+              collectorName: job.collector.name,
+              entityId: job.entity.id,
+              message,
+            });
+            onProgress({
+              type: 'collector-failed',
+              collectorName: job.collector.name,
+              entity: job.entity,
+              depth: job.depth,
+              message,
+            });
+            return;
+          }
 
-        try {
-          const discovered = this.mergeResult(
-            execution.value,
-            depth + 1,
-            entitiesByKey,
-            keyById,
-            relationsByKey,
-            addEntity,
-          );
-          nextFrontier.push(...discovered);
           onProgress({
             type: 'collector-completed',
             collectorName: job.collector.name,
@@ -243,34 +267,53 @@ export class Orchestrator {
             entityCount: entitiesByKey.size,
             relationCount: relationsByKey.size,
           });
-        } catch (error) {
-          const message = errorMessage(error);
-          errors.push({
-            collectorName: job.collector.name,
-            entityId: job.entity.id,
-            message,
-          });
-          onProgress({
-            type: 'collector-failed',
-            collectorName: job.collector.name,
-            entity: job.entity,
-            depth: job.depth,
-            message,
-          });
-        }
+          try {
+            await options.onSnapshot?.(batch);
+          } catch (error) {
+            snapshotErrors.push(error);
+          }
+        }),
+      );
+      if (snapshotErrors.length > 0) {
+        throw snapshotErrors[0];
       }
 
+      if (options.signal?.aborted) {
+        break;
+      }
       frontier = nextFrontier;
     }
 
+    const cancelled = options.signal?.aborted ?? false;
+    const depthLimitedEntities = cancelled
+      ? []
+      : frontier.filter(
+          (entity) => this.registry.matchingEntity(entity).length > 0,
+        );
+    const truncated =
+      droppedEntityKeys.size > 0
+        ? { reason: 'maxEntities' as const, dropped: droppedEntityKeys.size }
+        : depthLimitedEntities.length > 0
+          ? {
+              reason: 'maxDepth' as const,
+              dropped: depthLimitedEntities.length,
+            }
+          : undefined;
     const status =
-      errors.length > 0 || entityLimitReached ? 'partial' : 'completed';
+      errors.length > 0 || truncated !== undefined || cancelled
+        ? 'partial'
+        : 'completed';
     const result: InvestigationResult = {
       entities: [...entitiesByKey.values()],
       relations: [...relationsByKey.values()],
       errors,
       status,
+      ...(cancelled ? { cancelled: true } : {}),
+      ...(truncated === undefined ? {} : { truncated }),
     };
+    if (cancelled) {
+      onProgress({ type: 'investigation-cancelled' });
+    }
     onProgress({
       type: 'investigation-completed',
       status,
@@ -292,24 +335,27 @@ export class Orchestrator {
       throw new Error(`Collector "${job.collector.name}" is not initialized`);
     }
 
-    const result = await queue.add(async () => {
-      throwIfAborted(options.signal);
-      onProgress({
-        type: 'collector-started',
-        collectorName: job.collector.name,
-        entity: job.entity,
-        depth: job.depth,
-      });
-      const context = options.signal
-        ? { transport, signal: options.signal }
-        : { transport };
-      const result = await job.collector.run(job.entity, context);
+    const result = await queue.add(
+      async () => {
+        throwIfAborted(options.signal);
+        onProgress({
+          type: 'collector-started',
+          collectorName: job.collector.name,
+          entity: job.entity,
+          depth: job.depth,
+        });
+        const context = options.signal
+          ? { transport, signal: options.signal }
+          : { transport };
+        const result = await job.collector.run(job.entity, context);
 
-      return {
-        job,
-        result: CollectorResultSchema.parse(result),
-      };
-    });
+        return {
+          job,
+          result: CollectorResultSchema.parse(result),
+        };
+      },
+      options.signal === undefined ? undefined : { signal: options.signal },
+    );
     if (result === undefined) {
       throw new Error(`Collector "${job.collector.name}" returned no result`);
     }
@@ -326,7 +372,7 @@ export class Orchestrator {
       entity: Entity,
       depth: number,
     ) => { readonly entity: Entity | undefined; readonly added: boolean },
-  ): Entity[] {
+  ): CollectorResult {
     const returnedIds = new Set(execution.result.entities.map(({ id }) => id));
     const validIds = new Set([...keyById.keys(), ...returnedIds]);
     const resultKeysById = new Map<string, string>();
@@ -366,6 +412,7 @@ export class Orchestrator {
       }
     }
 
+    const discoveredRelations: Relation[] = [];
     for (const relation of execution.result.relations) {
       const fromKey = keyById.get(relation.from);
       const toKey = keyById.get(relation.to);
@@ -391,9 +438,10 @@ export class Orchestrator {
         normalizedRelation.confidence > existing.confidence
       ) {
         relationsByKey.set(key, normalizedRelation);
+        discoveredRelations.push(normalizedRelation);
       }
     }
 
-    return discovered;
+    return { entities: discovered, relations: discoveredRelations };
   }
 }

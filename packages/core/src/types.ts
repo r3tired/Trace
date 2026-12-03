@@ -76,6 +76,9 @@ export type ProgressEvent =
       readonly status: 'completed' | 'partial';
       readonly entityCount: number;
       readonly relationCount: number;
+    }
+  | {
+      readonly type: 'investigation-cancelled';
     };
 
 export interface InvestigationResult {
@@ -83,6 +86,7 @@ export interface InvestigationResult {
   readonly relations: Relation[];
   readonly errors: CollectorError[];
   readonly status: 'completed' | 'partial';
+  readonly cancelled?: boolean;
 }
 
 export interface InvestigationOptions {

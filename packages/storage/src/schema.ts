@@ -26,6 +26,7 @@ export interface AuditLogRecord {
     readonly status: 'completed' | 'partial';
     readonly entityCount: number;
     readonly relationCount: number;
+    readonly note?: 'Cancelled';
   };
 }
 
@@ -44,4 +45,5 @@ export interface InvestigationSnapshot {
   readonly entities: Entity[];
   readonly relations: Relation[];
   readonly status: 'completed' | 'partial';
+  readonly cancelled?: boolean;
 }

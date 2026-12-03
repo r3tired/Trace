@@ -1,6 +1,6 @@
 import { Activity, Check, Circle, LoaderCircle, X } from 'lucide-react';
 import type { ProgressEvent } from '@trace/core';
-import { Badge, Card } from './ui.js';
+import { Badge, Button, Card } from './ui.js';
 
 const SOURCES = [
   { id: 'dns-over-https', label: 'DNS' },
@@ -8,14 +8,19 @@ const SOURCES = [
   { id: 'crt.sh', label: 'crt.sh' },
 ] as const;
 
-type SourceStatus = 'done' | 'running' | 'failed' | 'queued';
+type SourceStatus = 'done' | 'running' | 'failed' | 'queued' | 'cancelled';
 
 function sourceStatus(
   collectorName: string,
   events: readonly ProgressEvent[],
 ): SourceStatus {
   let status: SourceStatus = 'queued';
+  let cancelled = false;
   for (const event of events) {
+    if (event.type === 'investigation-cancelled') {
+      cancelled = true;
+      continue;
+    }
     if (
       event.type === 'collector-started' ||
       event.type === 'collector-completed' ||
@@ -32,7 +37,9 @@ function sourceStatus(
             : 'failed';
     }
   }
-  return status;
+  return cancelled && (status === 'queued' || status === 'running')
+    ? 'cancelled'
+    : status;
 }
 
 function statusIcon(status: SourceStatus): React.JSX.Element {
@@ -45,22 +52,35 @@ function statusIcon(status: SourceStatus): React.JSX.Element {
       );
     case 'failed':
       return <X aria-hidden="true" size={12} />;
+    case 'cancelled':
+      return <X aria-hidden="true" size={12} />;
     case 'queued':
       return <Circle aria-hidden="true" size={10} />;
   }
 }
 
+function statusBadgeVariant(
+  status: SourceStatus,
+): 'done' | 'running' | 'failed' | 'queued' {
+  return status === 'cancelled' ? 'queued' : status;
+}
+
 interface ProgressFeedProps {
   readonly events: ProgressEvent[];
   readonly isInvestigating: boolean;
+  readonly onCancel: () => void;
   readonly target: string;
 }
 
 export function ProgressFeed({
   events,
   isInvestigating,
+  onCancel,
   target,
 }: ProgressFeedProps): React.JSX.Element {
+  const wasCancelled = events.some(
+    (event) => event.type === 'investigation-cancelled',
+  );
   const statuses = SOURCES.map((source) => ({
     ...source,
     status: sourceStatus(source.id, events),
@@ -71,13 +91,16 @@ export function ProgressFeed({
   const percentage = Math.round((processed / SOURCES.length) * 100);
   const observedDepth = events.reduce(
     (maximum, event) =>
-      event.type === 'investigation-completed'
+      event.type === 'investigation-completed' ||
+      event.type === 'investigation-cancelled'
         ? maximum
         : Math.max(maximum, event.depth),
     0,
   );
   const hasObservedDepth = events.some(
-    (event) => event.type !== 'investigation-completed',
+    (event) =>
+      event.type !== 'investigation-completed' &&
+      event.type !== 'investigation-cancelled',
   );
 
   return (
@@ -96,14 +119,26 @@ export function ProgressFeed({
             </strong>
           </div>
         </div>
-        <Badge variant={isInvestigating ? 'running' : 'default'}>
-          <span
-            className={`state-dot ${
-              isInvestigating ? 'state-dot--running' : 'state-dot--queued'
-            }`}
-          />
-          {isInvestigating ? 'Running' : 'Passive mode'}
-        </Badge>
+        <div className="progress-card-actions">
+          <Badge variant={isInvestigating ? 'running' : 'default'}>
+            <span
+              className={`state-dot ${
+                isInvestigating ? 'state-dot--running' : 'state-dot--queued'
+              }`}
+            />
+            {isInvestigating
+              ? 'Running'
+              : wasCancelled
+                ? 'Cancelled'
+                : 'Passive mode'}
+          </Badge>
+          {isInvestigating ? (
+            <Button onClick={onCancel} type="button" variant="outline">
+              <X aria-hidden="true" size={14} />
+              Cancel
+            </Button>
+          ) : null}
+        </div>
       </div>
       <div aria-live="polite" className="progress-meta">
         <span className="mono-text">
@@ -113,7 +148,9 @@ export function ProgressFeed({
         <span>
           {events.length === 0
             ? 'No source activity yet'
-            : 'Source activity recorded'}
+            : wasCancelled
+              ? 'Cancelled'
+              : 'Source activity recorded'}
         </span>
       </div>
       <div
@@ -133,15 +170,7 @@ export function ProgressFeed({
           <Badge
             className={`source-status source-status--${source.status}`}
             key={source.id}
-            variant={
-              source.status === 'done'
-                ? 'done'
-                : source.status === 'running'
-                  ? 'running'
-                  : source.status === 'failed'
-                    ? 'failed'
-                    : 'queued'
-            }
+            variant={statusBadgeVariant(source.status)}
           >
             <span className="source-status-icon" key={source.status}>
               {statusIcon(source.status)}

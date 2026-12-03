@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   useEffect,
+  useRef,
   useState,
   type FormEvent,
   type MouseEventHandler,
@@ -227,6 +228,7 @@ export function App(): React.JSX.Element {
   const [caseName, setCaseName] = useState('');
   const [showCaseForm, setShowCaseForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const investigationController = useRef<AbortController | null>(null);
 
   const casesQuery = useQuery({
     queryKey: ['cases'],
@@ -318,9 +320,12 @@ export function App(): React.JSX.Element {
       return;
     }
 
+    const controller = new AbortController();
+    investigationController.current = controller;
     setIsInvestigating(true);
     clearProgress();
     setInvestigationTarget(seed.value);
+    let graphRefreshTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       let caseId = selectedCaseId;
       if (caseId === null) {
@@ -343,7 +348,6 @@ export function App(): React.JSX.Element {
       setActiveTab('graph');
 
       let lastGraphRefresh = 0;
-      let graphRefreshTimer: ReturnType<typeof setTimeout> | undefined;
       const refreshGraph = (): void => {
         const now = Date.now();
         const elapsed = now - lastGraphRefresh;
@@ -363,6 +367,7 @@ export function App(): React.JSX.Element {
       };
 
       await investigationService.runInvestigation(caseId, seed, {
+        signal: controller.signal,
         onProgress: addProgress,
         onSnapshot: refreshGraph,
       });
@@ -376,6 +381,12 @@ export function App(): React.JSX.Element {
     } catch (error) {
       setFormError(errorText(error));
     } finally {
+      if (graphRefreshTimer !== undefined) {
+        clearTimeout(graphRefreshTimer);
+      }
+      if (investigationController.current === controller) {
+        investigationController.current = null;
+      }
       setIsInvestigating(false);
     }
   }
@@ -565,6 +576,7 @@ export function App(): React.JSX.Element {
           <ProgressFeed
             events={progress}
             isInvestigating={isInvestigating}
+            onCancel={() => investigationController.current?.abort()}
             target={targetForProgress}
           />
 

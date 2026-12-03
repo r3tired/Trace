@@ -186,7 +186,9 @@ export class Orchestrator {
       depth < this.limits.maxDepth && frontier.length > 0;
       depth += 1
     ) {
-      throwIfAborted(options.signal);
+      if (options.signal?.aborted) {
+        break;
+      }
 
       const jobs: CollectorJob[] = [];
       for (const entity of frontier) {
@@ -203,6 +205,9 @@ export class Orchestrator {
           try {
             execution = await this.execute(job, options, onProgress);
           } catch (error) {
+            if (options.signal?.aborted) {
+              return;
+            }
             const message = errorMessage(error);
             errors.push({
               collectorName: job.collector.name,
@@ -266,17 +271,27 @@ export class Orchestrator {
         throw snapshotErrors[0];
       }
 
+      if (options.signal?.aborted) {
+        break;
+      }
       frontier = nextFrontier;
     }
 
+    const cancelled = options.signal?.aborted ?? false;
     const status =
-      errors.length > 0 || entityLimitReached ? 'partial' : 'completed';
+      errors.length > 0 || entityLimitReached || cancelled
+        ? 'partial'
+        : 'completed';
     const result: InvestigationResult = {
       entities: [...entitiesByKey.values()],
       relations: [...relationsByKey.values()],
       errors,
       status,
+      ...(cancelled ? { cancelled: true } : {}),
     };
+    if (cancelled) {
+      onProgress({ type: 'investigation-cancelled' });
+    }
     onProgress({
       type: 'investigation-completed',
       status,
@@ -298,24 +313,27 @@ export class Orchestrator {
       throw new Error(`Collector "${job.collector.name}" is not initialized`);
     }
 
-    const result = await queue.add(async () => {
-      throwIfAborted(options.signal);
-      onProgress({
-        type: 'collector-started',
-        collectorName: job.collector.name,
-        entity: job.entity,
-        depth: job.depth,
-      });
-      const context = options.signal
-        ? { transport, signal: options.signal }
-        : { transport };
-      const result = await job.collector.run(job.entity, context);
+    const result = await queue.add(
+      async () => {
+        throwIfAborted(options.signal);
+        onProgress({
+          type: 'collector-started',
+          collectorName: job.collector.name,
+          entity: job.entity,
+          depth: job.depth,
+        });
+        const context = options.signal
+          ? { transport, signal: options.signal }
+          : { transport };
+        const result = await job.collector.run(job.entity, context);
 
-      return {
-        job,
-        result: CollectorResultSchema.parse(result),
-      };
-    });
+        return {
+          job,
+          result: CollectorResultSchema.parse(result),
+        };
+      },
+      options.signal === undefined ? undefined : { signal: options.signal },
+    );
     if (result === undefined) {
       throw new Error(`Collector "${job.collector.name}" returned no result`);
     }

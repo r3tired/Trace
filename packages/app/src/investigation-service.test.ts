@@ -17,10 +17,14 @@ const seed: Entity = {
   meta: { existing: { preserved: true } },
 };
 
-function makeCollector(name: string, run: Collector['run']): Collector {
+function makeCollector(
+  name: string,
+  run: Collector['run'],
+  accepts: Collector['accepts'] = ['domain'],
+): Collector {
   return {
     name,
-    accepts: ['domain'],
+    accepts,
     passive: true,
     allowedHosts: ['api.example.test'],
     rateLimit: { intervalMs: 1_000, maxRequests: 1 },
@@ -252,6 +256,97 @@ describe('investigation service', () => {
     });
     await expect(auditLog.listByCase(createdCase.id)).resolves.toMatchObject([
       { details: { status: 'partial' } },
+    ]);
+  });
+
+  it('saves partial results and one cancellation audit entry when aborted', async () => {
+    const cases = new CasesRepository(database);
+    const graph = new GraphRepository(database);
+    const auditLog = new AuditLogRepository(database);
+    const createdCase = await cases.create('Cancelled investigation');
+    const ipOne: Entity = {
+      id: 'ip-one',
+      type: 'ip',
+      value: '192.0.2.1',
+    };
+    const ipTwo: Entity = {
+      id: 'ip-two',
+      type: 'ip',
+      value: '192.0.2.2',
+    };
+    const controller = new AbortController();
+    let firstBatchSaved!: () => void;
+    const firstBatchSavedPromise = new Promise<void>((resolve) => {
+      firstBatchSaved = resolve;
+    });
+    let collectorStarted!: () => void;
+    const collectorStartedPromise = new Promise<void>((resolve) => {
+      collectorStarted = resolve;
+    });
+    const service = createInvestigationService({
+      database,
+      collectors: [
+        makeCollector(
+          'cancellable',
+          async (input, context) => {
+            if (input.type === 'domain') {
+              return {
+                entities: [ipOne, ipTwo],
+                relations: [ipOne, ipTwo].map((ip) => ({
+                  from: seed.id,
+                  to: ip.id,
+                  kind: 'resolves_to',
+                  source: 'cancellable',
+                  confidence: 1,
+                })),
+              };
+            }
+
+            collectorStarted();
+            const signal = context.signal;
+            if (signal === undefined) {
+              throw new Error('Expected an investigation abort signal');
+            }
+            await new Promise<void>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), {
+                once: true,
+              });
+            });
+            return { entities: [], relations: [] };
+          },
+          ['domain', 'ip'],
+        ),
+      ],
+      maxDepth: 2,
+      fetchImpl: vi.fn(),
+    });
+
+    const investigation = service.runInvestigation(createdCase.id, seed, {
+      signal: controller.signal,
+      onSnapshot: () => firstBatchSaved(),
+    });
+    await Promise.all([firstBatchSavedPromise, collectorStartedPromise]);
+    controller.abort();
+
+    const result = await investigation;
+    expect(result).toMatchObject({
+      status: 'partial',
+      cancelled: true,
+      errors: [],
+    });
+    await expect(graph.get(createdCase.id)).resolves.toMatchObject({
+      entities: expect.arrayContaining([
+        expect.objectContaining({ id: seed.id }),
+        expect.objectContaining({ id: ipOne.id }),
+        expect.objectContaining({ id: ipTwo.id }),
+      ]),
+      relations: expect.arrayContaining([
+        expect.objectContaining({ to: ipOne.id }),
+        expect.objectContaining({ to: ipTwo.id }),
+      ]),
+    });
+    await expect(auditLog.listByCase(createdCase.id)).resolves.toMatchObject([
+      { details: { status: 'partial', note: 'Cancelled' } },
     ]);
   });
 });

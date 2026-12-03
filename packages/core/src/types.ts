@@ -17,6 +17,10 @@ export interface CollectorResult {
   readonly relations: Relation[];
 }
 
+export type InvestigationSnapshotHandler = (
+  batch: CollectorResult,
+) => void | Promise<void>;
+
 export interface CollectorContext {
   readonly transport: JsonTransport;
   readonly signal?: AbortSignal;
@@ -84,4 +88,5 @@ export interface InvestigationResult {
 export interface InvestigationOptions {
   readonly signal?: AbortSignal;
   readonly onProgress?: (event: ProgressEvent) => void;
+  readonly onSnapshot?: InvestigationSnapshotHandler;
 }

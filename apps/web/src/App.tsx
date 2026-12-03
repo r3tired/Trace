@@ -342,9 +342,33 @@ export function App(): React.JSX.Element {
       transitionToScreen('investigation');
       setActiveTab('graph');
 
+      let lastGraphRefresh = 0;
+      let graphRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+      const refreshGraph = (): void => {
+        const now = Date.now();
+        const elapsed = now - lastGraphRefresh;
+        if (elapsed >= 200) {
+          lastGraphRefresh = now;
+          void queryClient.invalidateQueries({ queryKey: ['graph', caseId] });
+          return;
+        }
+        if (graphRefreshTimer !== undefined) {
+          return;
+        }
+        graphRefreshTimer = setTimeout(() => {
+          graphRefreshTimer = undefined;
+          lastGraphRefresh = Date.now();
+          void queryClient.invalidateQueries({ queryKey: ['graph', caseId] });
+        }, 200 - elapsed);
+      };
+
       await investigationService.runInvestigation(caseId, seed, {
         onProgress: addProgress,
+        onSnapshot: refreshGraph,
       });
+      if (graphRefreshTimer !== undefined) {
+        clearTimeout(graphRefreshTimer);
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['graph', caseId] }),
         queryClient.invalidateQueries({ queryKey: ['cases'] }),

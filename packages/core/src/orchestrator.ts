@@ -195,46 +195,58 @@ export class Orchestrator {
         }
       }
 
-      const executions = await Promise.allSettled(
-        jobs.map((job) => this.execute(job, options, onProgress)),
-      );
-      throwIfAborted(options.signal);
-
       const nextFrontier: Entity[] = [];
-      for (let index = 0; index < executions.length; index += 1) {
-        const execution = executions[index];
-        const job = jobs[index];
-        if (execution === undefined || job === undefined) {
-          continue;
-        }
+      const snapshotErrors: unknown[] = [];
+      await Promise.all(
+        jobs.map(async (job) => {
+          let execution: CollectorExecution;
+          try {
+            execution = await this.execute(job, options, onProgress);
+          } catch (error) {
+            const message = errorMessage(error);
+            errors.push({
+              collectorName: job.collector.name,
+              entityId: job.entity.id,
+              message,
+            });
+            onProgress({
+              type: 'collector-failed',
+              collectorName: job.collector.name,
+              entity: job.entity,
+              depth: job.depth,
+              message,
+            });
+            return;
+          }
 
-        if (execution.status === 'rejected') {
-          const message = errorMessage(execution.reason);
-          errors.push({
-            collectorName: job.collector.name,
-            entityId: job.entity.id,
-            message,
-          });
-          onProgress({
-            type: 'collector-failed',
-            collectorName: job.collector.name,
-            entity: job.entity,
-            depth: job.depth,
-            message,
-          });
-          continue;
-        }
+          let batch: CollectorResult;
+          try {
+            batch = this.mergeResult(
+              execution,
+              depth + 1,
+              entitiesByKey,
+              keyById,
+              relationsByKey,
+              addEntity,
+            );
+            nextFrontier.push(...batch.entities);
+          } catch (error) {
+            const message = errorMessage(error);
+            errors.push({
+              collectorName: job.collector.name,
+              entityId: job.entity.id,
+              message,
+            });
+            onProgress({
+              type: 'collector-failed',
+              collectorName: job.collector.name,
+              entity: job.entity,
+              depth: job.depth,
+              message,
+            });
+            return;
+          }
 
-        try {
-          const discovered = this.mergeResult(
-            execution.value,
-            depth + 1,
-            entitiesByKey,
-            keyById,
-            relationsByKey,
-            addEntity,
-          );
-          nextFrontier.push(...discovered);
           onProgress({
             type: 'collector-completed',
             collectorName: job.collector.name,
@@ -243,21 +255,15 @@ export class Orchestrator {
             entityCount: entitiesByKey.size,
             relationCount: relationsByKey.size,
           });
-        } catch (error) {
-          const message = errorMessage(error);
-          errors.push({
-            collectorName: job.collector.name,
-            entityId: job.entity.id,
-            message,
-          });
-          onProgress({
-            type: 'collector-failed',
-            collectorName: job.collector.name,
-            entity: job.entity,
-            depth: job.depth,
-            message,
-          });
-        }
+          try {
+            await options.onSnapshot?.(batch);
+          } catch (error) {
+            snapshotErrors.push(error);
+          }
+        }),
+      );
+      if (snapshotErrors.length > 0) {
+        throw snapshotErrors[0];
       }
 
       frontier = nextFrontier;
@@ -326,7 +332,7 @@ export class Orchestrator {
       entity: Entity,
       depth: number,
     ) => { readonly entity: Entity | undefined; readonly added: boolean },
-  ): Entity[] {
+  ): CollectorResult {
     const returnedIds = new Set(execution.result.entities.map(({ id }) => id));
     const validIds = new Set([...keyById.keys(), ...returnedIds]);
     const resultKeysById = new Map<string, string>();
@@ -366,6 +372,7 @@ export class Orchestrator {
       }
     }
 
+    const discoveredRelations: Relation[] = [];
     for (const relation of execution.result.relations) {
       const fromKey = keyById.get(relation.from);
       const toKey = keyById.get(relation.to);
@@ -391,9 +398,10 @@ export class Orchestrator {
         normalizedRelation.confidence > existing.confidence
       ) {
         relationsByKey.set(key, normalizedRelation);
+        discoveredRelations.push(normalizedRelation);
       }
     }
 
-    return discovered;
+    return { entities: discovered, relations: discoveredRelations };
   }
 }

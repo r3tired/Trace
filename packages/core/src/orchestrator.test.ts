@@ -186,6 +186,26 @@ describe('Orchestrator', () => {
 
     expect(result.entities).toHaveLength(2);
     expect(result.status).toBe('partial');
+    expect(result.truncated).toEqual({ reason: 'maxEntities', dropped: 1 });
+  });
+
+  it('reports entities left unexpanded when max depth is reached', async () => {
+    const collector = makeCollector({
+      name: 'depth-limited',
+      accepts: ['domain', 'ip'],
+      run: async (input): Promise<CollectorResult> => ({
+        entities:
+          input.type === 'domain'
+            ? [{ id: 'ip-one', type: 'ip', value: '192.0.2.1' }]
+            : [],
+        relations: [],
+      }),
+    });
+
+    const result = await createOrchestrator([collector], 1).investigate(seed);
+
+    expect(result.status).toBe('partial');
+    expect(result.truncated).toEqual({ reason: 'maxDepth', dropped: 1 });
   });
 
   it('reports malformed collector relations without accepting their entities', async () => {

@@ -1,6 +1,7 @@
 import PQueue from 'p-queue';
 import {
   EntitySchema,
+  InvestigationLimitsSchema,
   RelationSchema,
   type Entity,
   type Relation,
@@ -132,7 +133,13 @@ export class Orchestrator {
     const relationsByKey = new Map<string, Relation>();
     const errors: CollectorError[] = [];
     const onProgress = options.onProgress ?? (() => undefined);
-    let entityLimitReached = false;
+    const limits =
+      options.limits === undefined
+        ? this.limits
+        : InvestigationLimitsSchema.parse(options.limits);
+    validateLimit(limits.maxDepth, 'maxDepth', true);
+    validateLimit(limits.maxEntities, 'maxEntities', false);
+    const droppedEntityKeys = new Set<string>();
 
     const addEntity = (
       entity: Entity,
@@ -158,8 +165,8 @@ export class Orchestrator {
         keyById.set(merged.id, key);
         return { entity: merged, added: false };
       }
-      if (entitiesByKey.size >= this.limits.maxEntities) {
-        entityLimitReached = true;
+      if (entitiesByKey.size >= limits.maxEntities) {
+        droppedEntityKeys.add(key);
         return { entity: undefined, added: false };
       }
 
@@ -183,7 +190,7 @@ export class Orchestrator {
     let frontier = [seedEntity];
     for (
       let depth = 0;
-      depth < this.limits.maxDepth && frontier.length > 0;
+      depth < limits.maxDepth && frontier.length > 0;
       depth += 1
     ) {
       if (options.signal?.aborted) {
@@ -278,8 +285,22 @@ export class Orchestrator {
     }
 
     const cancelled = options.signal?.aborted ?? false;
+    const depthLimitedEntities = cancelled
+      ? []
+      : frontier.filter(
+          (entity) => this.registry.matchingEntity(entity).length > 0,
+        );
+    const truncated =
+      droppedEntityKeys.size > 0
+        ? { reason: 'maxEntities' as const, dropped: droppedEntityKeys.size }
+        : depthLimitedEntities.length > 0
+          ? {
+              reason: 'maxDepth' as const,
+              dropped: depthLimitedEntities.length,
+            }
+          : undefined;
     const status =
-      errors.length > 0 || entityLimitReached || cancelled
+      errors.length > 0 || truncated !== undefined || cancelled
         ? 'partial'
         : 'completed';
     const result: InvestigationResult = {
@@ -288,6 +309,7 @@ export class Orchestrator {
       errors,
       status,
       ...(cancelled ? { cancelled: true } : {}),
+      ...(truncated === undefined ? {} : { truncated }),
     };
     if (cancelled) {
       onProgress({ type: 'investigation-cancelled' });

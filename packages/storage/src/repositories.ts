@@ -100,6 +100,9 @@ export class GraphRepository {
             entityCount: result.entities.length,
             relationCount: result.relations.length,
             ...(result.cancelled ? { note: 'Cancelled' as const } : {}),
+            ...(result.truncated === undefined
+              ? {}
+              : { truncated: result.truncated }),
           },
         };
 

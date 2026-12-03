@@ -27,6 +27,10 @@ export interface AuditLogRecord {
     readonly entityCount: number;
     readonly relationCount: number;
     readonly note?: 'Cancelled';
+    readonly truncated?: {
+      readonly reason: 'maxEntities' | 'maxDepth';
+      readonly dropped: number;
+    };
   };
 }
 
@@ -46,4 +50,8 @@ export interface InvestigationSnapshot {
   readonly relations: Relation[];
   readonly status: 'completed' | 'partial';
   readonly cancelled?: boolean;
+  readonly truncated?: {
+    readonly reason: 'maxEntities' | 'maxDepth';
+    readonly dropped: number;
+  };
 }

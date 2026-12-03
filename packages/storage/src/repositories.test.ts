@@ -56,7 +56,8 @@ describe('IndexedDB repositories', () => {
           confidence: 1,
         },
       ],
-      status: 'completed',
+      status: 'partial',
+      truncated: { reason: 'maxEntities', dropped: 3 },
     });
 
     const storedGraph = await graph.get(created.id);
@@ -85,9 +86,10 @@ describe('IndexedDB repositories', () => {
         action: 'case.investigated',
         target: 'example.com',
         details: {
-          status: 'completed',
+          status: 'partial',
           entityCount: 2,
           relationCount: 1,
+          truncated: { reason: 'maxEntities', dropped: 3 },
         },
       },
     ]);
